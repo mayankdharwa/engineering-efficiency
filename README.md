@@ -47,6 +47,10 @@ The app has four top-level pages: **Cycles**, **Projects**, **Analytics**, and
   Days only appear once their cutoff has passed, so the last point equals the
   headline velocity. It is returned per team and per group.
 - **Bandwidth efficiency** = `taken ÷ capacity`.
+- **Cycle Capacity** = `(gross − leave) ÷ gross`, where gross is
+  `working_days × 2` per counting member and leave is `unavailable_days × 2`
+  (capped at the cycle's working days). It is the share of capacity left for
+  work after planned leave, and follows the group filter.
 - **Available points** = leftover capacity (`capacity − taken`). Shown as points
   plus an approximate day count (`points ÷ 2`).
 - **Cost of adhoc work** = `(adhoc_points ÷ 2) × man_day_cost`: since a man-day is

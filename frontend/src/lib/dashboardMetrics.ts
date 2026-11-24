@@ -24,8 +24,20 @@ export interface DashboardCosts {
   unutilizedCost: number
 }
 
+/** Capacity left for work once planned leave is taken out of gross capacity. */
+export interface CycleCapacity {
+  /** `available ÷ gross`, or null when there is no capacity. */
+  ratio: number | null
+  /** Working days × points/day for every counting member, before leave. */
+  grossPoints: number
+  /** Points lost to planned leave. */
+  leavePoints: number
+  leaveDays: number
+}
+
 export interface DashboardView {
   summary: DashboardHeadline
+  cycleCapacity: CycleCapacity
   velocityTrend: VelocityTrendPointOut[]
   chartMembers: MemberMetricsOut[]
   adhocDates: string[]
@@ -64,6 +76,33 @@ function headlineFromStats(stats: TeamStatsOut): DashboardHeadline {
   }
 }
 
+/**
+ * Share of gross capacity still available after planned leave. Only members who
+ * count toward capacity contribute; leave is capped at the cycle's working days
+ * (matching how capacity is floored at zero).
+ */
+export function computeCycleCapacity(
+  members: MemberMetricsOut[],
+  workingDays: number,
+  pointsPerDay: number,
+): CycleCapacity {
+  let leaveDays = 0
+  let counting = 0
+  for (const member of members) {
+    if (member.linear_id === null || !member.counts_toward_capacity) continue
+    counting += 1
+    leaveDays += Math.min(Math.max(member.unavailable_days, 0), workingDays)
+  }
+  const grossPoints = counting * workingDays * pointsPerDay
+  const leavePoints = leaveDays * pointsPerDay
+  return {
+    ratio: grossPoints > 0 ? (grossPoints - leavePoints) / grossPoints : null,
+    grossPoints,
+    leavePoints,
+    leaveDays,
+  }
+}
+
 export function buildDashboardView(
   stats: TeamStatsOut | undefined,
   selectedGroups: Set<string>,
@@ -89,10 +128,13 @@ export function buildDashboardView(
   const currency = stats?.currency ?? '$'
   const unutilizedPoints = Math.max(0, summary.capacity - summary.taken)
 
+  const chartMembers = filterMembers(stats?.members ?? [], selectedGroups)
+
   return {
     summary,
+    cycleCapacity: computeCycleCapacity(chartMembers, workingDays, pointsPerDay),
     velocityTrend: groupSummary ? groupSummary.trend : (stats?.velocity_trend ?? []),
-    chartMembers: filterMembers(stats?.members ?? [], selectedGroups),
+    chartMembers,
     adhocDates: stats?.adhoc_dates ?? [],
     adhocByDay: filterAdhocByDay(stats?.adhoc_by_day ?? [], selectedGroups),
     groupOptions: (stats?.groups ?? [])

@@ -24,7 +24,7 @@ import { useCanRefresh } from '../hooks/useAuth'
 import { useDashboardQueries } from '../hooks/useDashboardQueries'
 import { useSelectedTeam } from '../hooks/useSelectedTeam'
 import { buildDashboardView } from '../lib/dashboardMetrics'
-import { formatMoney, formatPercent, formatPoints } from '../lib/format'
+import { dayUnit, formatMoney, formatPercent, formatPoints } from '../lib/format'
 
 export function DashboardPage() {
   const timezone = useTimezone()
@@ -61,7 +61,7 @@ export function DashboardPage() {
     setSelectedGroups(new Set())
   }, [selectedTeamId])
 
-  const { summary, costs } = view
+  const { summary, costs, cycleCapacity } = view
 
   return (
     <div className="flex flex-col gap-6">
@@ -161,6 +161,15 @@ export function DashboardPage() {
                         )} pts unallocated`
                       : 'Set a man-day cost in Settings'
                   }
+                />
+                <StatCard
+                  label="Cycle Capacity"
+                  value={formatPercent(cycleCapacity.ratio)}
+                  hint={`${formatPoints(cycleCapacity.leaveDays)} ${dayUnit(
+                    cycleCapacity.leaveDays,
+                  )} (${formatPoints(cycleCapacity.leavePoints)} pts) on leave of ${formatPoints(
+                    cycleCapacity.grossPoints,
+                  )} pts`}
                 />
               </div>
 
