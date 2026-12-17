@@ -1,11 +1,8 @@
-import { barX, colorLegend, defineChart, ruleX, stack } from '@tanstack/charts'
-import { angleGrid, polar, radialArea, radialGrid } from '@tanstack/charts/polar'
+import { barX, colorLegend, defineChart, ruleX, stack, text } from '@tanstack/charts'
 import { Chart } from '@tanstack/charts/react'
 import { scaleBand } from '@tanstack/charts/scales/band'
 import { scaleLinear } from '@tanstack/charts/scales/linear'
-import { scalePoint } from '@tanstack/charts/scales/point'
 import { tooltip } from '@tanstack/charts/tooltip'
-import { curveLinearClosed } from 'd3-shape'
 import { useMemo } from 'react'
 import {
   Card,
@@ -14,7 +11,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { chartHeight, truncateLabel } from '../lib/chart'
+import { chartHeight } from '../lib/chart'
 import { formatPercent, formatPoints } from '../lib/format'
 import type { MemberMetricsOut } from '../types'
 
@@ -23,11 +20,6 @@ import type { MemberMetricsOut } from '../types'
 // (capacity / adhoc) and primary is the filled work (taken / planned).
 const COLOR_TAKEN = 'var(--primary)'
 const COLOR_CAPACITY = 'var(--muted-foreground)'
-
-/** Velocity rings drawn as polygon guides on the radar, as fractions of done/expected. */
-const VELOCITY_RINGS = [0.25, 0.5, 0.75, 1, 1.25, 1.5] as const
-/** Cap on spoke labels so long member names do not collide around the radar. */
-const MAX_SPOKE_LABEL = 14
 
 interface MetricChartsProps {
   members: MemberMetricsOut[]
@@ -49,8 +41,7 @@ export function MetricCharts({ members, fullCapacityPoints }: MetricChartsProps)
     () => counted.filter((member) => member.taken_points > 0),
     [counted],
   )
-  // Row-1 cards share this height so the velocity radar grows with the roster
-  // instead of leaving the space below it empty.
+  // Row-1 cards share this height so their member rows line up.
   const memberChartHeight = chartHeight(counted.length, { perRow: 34, padding: 56 })
 
   const takenVsCapacity = useMemo(() => {
@@ -92,69 +83,40 @@ export function MetricCharts({ members, fullCapacityPoints }: MetricChartsProps)
       member: member.name,
       velocity: member.velocity ?? 0,
     }))
-    const names = rows.map((row) => row.member)
-    // Keep 100% (on pace) inside the domain even when everyone is behind it.
-    const radiusScale = scaleLinear()
-      .domain([0, Math.max(1, ...rows.map((row) => row.velocity))])
-      .nice()
-    const radiusMax = radiusScale.domain()[1] ?? 1
-    const ringValues = VELOCITY_RINGS.filter((value) => value <= radiusMax + 1e-9)
-    // Park ring labels halfway between two spokes so they never sit on one.
-    const ringLabelAngle = names.length > 0 ? Math.PI / names.length : 0
+    // Picking up extra work pushes velocity past 100%, so the axis grows to the
+    // fastest member instead of capping; 100% (on pace) always stays in view.
+    const xMax = Math.max(1, ...rows.map((row) => row.velocity))
     return defineChart({
       marks: [
-        polar({
-          radiusRatio: 0.85,
-          scales: {
-            angle: { scale: scalePoint<string>().domain(names), wrap: true },
-            radius: { scale: radiusScale },
-          },
-          guides: [
-            radialGrid({
-              values: ringValues,
-              shape: 'polygon',
-              labels: true,
-              labelAngle: ringLabelAngle,
-              format: (value) => formatPercent(Number(value)),
-              stroke: 'var(--border)',
-              labelFill: 'var(--muted-foreground)',
-              labelFontSize: 11,
-            }),
-            // Emphasize the on-pace (100%) ring: the reference the bars used as a rule.
-            radialGrid({
-              values: [1],
-              shape: 'polygon',
-              labels: false,
-              stroke: 'var(--foreground)',
-              strokeWidth: 2,
-            }),
-            angleGrid({
-              labels: true,
-              format: (value) => truncateLabel(String(value), MAX_SPOKE_LABEL),
-              stroke: 'var(--border)',
-              labelFill: 'var(--muted-foreground)',
-              labelFontSize: 11,
-            }),
-          ],
-          marks: [
-            radialArea(rows, {
-              angle: 'member',
-              radius: 'velocity',
-              key: 'member',
-              curve: curveLinearClosed,
-              fill: COLOR_TAKEN,
-              fillOpacity: 0.35,
-              stroke: COLOR_TAKEN,
-              strokeWidth: 2,
-            }),
-          ],
+        barX(rows, { x: 'velocity', y: 'member', fill: COLOR_TAKEN }),
+        // On-pace reference.
+        ruleX([1], { stroke: 'var(--foreground)', strokeWidth: 2 }),
+        text(rows, {
+          x: 'velocity',
+          y: 'member',
+          text: (row) => formatPercent(row.velocity),
+          anchor: 'start',
+          dx: 4,
+          fill: 'var(--muted-foreground)',
+          fontSize: 11,
         }),
       ],
-      scales: { x: null, y: null },
+      scales: {
+        x: {
+          scale: scaleLinear().domain([0, xMax]),
+          nice: true,
+          grid: true,
+          axis: { label: 'Velocity (done / expected)', ticks: { format: formatPercent } },
+        },
+        y: { scale: () => scaleBand<string>().padding(0.2) },
+      },
+      // Room for the value label on the longest bar.
+      margin: { right: 40 },
+      clip: false,
       tooltip: {
         use: tooltip,
         items: [
-          { field: 'member', label: 'Member' },
+          { channel: 'y', label: 'Member' },
           {
             field: 'velocity',
             label: 'Velocity',
@@ -215,7 +177,7 @@ export function MetricCharts({ members, fullCapacityPoints }: MetricChartsProps)
       <Card>
         <CardHeader>
           <CardTitle>Velocity by person</CardTitle>
-          <CardDescription>Radius is done / expected; 100% is on pace.</CardDescription>
+          <CardDescription>Done / expected; the line at 100% is on pace.</CardDescription>
         </CardHeader>
         <CardContent>
           {workingMembers.length === 0 ? (
