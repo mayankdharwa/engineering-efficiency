@@ -136,7 +136,7 @@ export function DashboardPage() {
                   hint={
                     summary.unestimated > 0
                       ? `${summary.unestimated} unestimated issue(s)`
-                      : 'attached after the first day'
+                      : 'labelled Adhoc, on the issue or its project'
                   }
                 />
                 <StatCard

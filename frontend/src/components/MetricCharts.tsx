@@ -195,7 +195,9 @@ export function MetricCharts({ members, fullCapacityPoints }: MetricChartsProps)
       <Card className="xl:col-span-2">
         <CardHeader>
           <CardTitle>Planned vs adhoc points</CardTitle>
-          <CardDescription>Adhoc is work attached after the first day.</CardDescription>
+          <CardDescription>
+            Adhoc is work labelled Adhoc, on the issue or its project.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {workingMembers.length === 0 ? (

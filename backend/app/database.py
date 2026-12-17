@@ -165,6 +165,9 @@ def init_db() -> None:
     _add_member_group_color_column()
     _add_project_excluded_column()
     _add_user_role_column()
+    # Must run before the generic backfill so the one-off adhoc backfill sees
+    # the column as missing exactly once.
+    _add_issue_adhoc_column()
     _add_missing_columns()
     _migrate_member_roles_to_groups()
     _migrate_to_cycle_memberships()
@@ -697,6 +700,93 @@ def _add_project_excluded_column(target_engine: Engine | None = None) -> None:
                 "ADD COLUMN excluded BOOLEAN NOT NULL DEFAULT 0"
             )
         )
+
+
+def _add_issue_adhoc_column(target_engine: Engine | None = None) -> None:
+    """Add ``issues.is_adhoc`` and backfill it with the legacy first-day rule.
+
+    Adhoc used to be derived at read time: an issue was adhoc when it was
+    attached to its cycle on a later local calendar date (in the app timezone)
+    than the cycle's start. It is now a stored flag set at sync time from
+    labels. Backfilling existing rows with the old rule keeps the numbers of
+    cycles synced before the switch unchanged; finalized cycles are never
+    re-synced, so their values stay frozen.
+
+    This only does anything while the column is missing, so it runs exactly
+    once per database and later syncs are never overwritten. Works on SQLite
+    and Postgres.
+    """
+    add_engine = target_engine or engine
+    inspector = inspect(add_engine)
+    if "issues" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("issues")}
+    if "is_adhoc" in columns:
+        return
+
+    from .models import Issue
+
+    # Compute first: on SQLite the ALTER below commits on its own, so do the
+    # fallible reads before the schema changes.
+    with add_engine.connect() as connection:
+        adhoc_ids = legacy_first_day_adhoc_ids(connection)
+
+    column_ddl = str(
+        CreateColumn(Issue.__table__.c.is_adhoc).compile(dialect=add_engine.dialect)
+    )
+    with add_engine.begin() as connection:
+        connection.execute(text(f"ALTER TABLE issues ADD COLUMN {column_ddl}"))
+        mark_issues_adhoc(connection, adhoc_ids)
+
+
+def legacy_first_day_adhoc_ids(
+    connection: object, issue_ids: list[int] | None = None
+) -> list[int]:
+    """Issue ids that the pre-label (first-day) rule classified as adhoc.
+
+    Old rule: the local date of ``added_to_cycle_at`` is after the local date of
+    the cycle's ``starts_at``, both in the stored app timezone (default UTC).
+    A missing attach time or cycle is not adhoc. Only used to upgrade data that
+    predates the stored ``issues.is_adhoc`` flag; ``issue_ids`` narrows the
+    check to specific rows.
+    """
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    zone = ZoneInfo("UTC")
+    tables = set(inspect(connection).get_table_names())  # type: ignore[arg-type]
+    if "app_settings" in tables:
+        name = connection.execute(  # type: ignore[attr-defined]
+            text("SELECT timezone FROM app_settings WHERE id = 1")
+        ).scalar()
+        if name:
+            try:
+                zone = ZoneInfo(name)
+            except (ZoneInfoNotFoundError, ValueError):
+                zone = ZoneInfo("UTC")
+
+    query = text(
+        "SELECT i.id AS id, i.added_to_cycle_at AS added, c.starts_at AS starts "
+        "FROM issues i JOIN cycles c ON c.id = i.cycle_id "
+        "WHERE i.added_to_cycle_at IS NOT NULL AND c.starts_at IS NOT NULL"
+    ).columns(id=Integer(), added=UTCDateTime(), starts=UTCDateTime())
+    wanted = set(issue_ids) if issue_ids is not None else None
+    adhoc: list[int] = []
+    for issue_id, added, starts in connection.execute(query):  # type: ignore[attr-defined]
+        if wanted is not None and issue_id not in wanted:
+            continue
+        if added.astimezone(zone).date() > starts.astimezone(zone).date():
+            adhoc.append(issue_id)
+    return adhoc
+
+
+def mark_issues_adhoc(connection: object, issue_ids: list[int]) -> None:
+    """Set ``is_adhoc`` on the given issue rows."""
+    if not issue_ids:
+        return
+    connection.execute(  # type: ignore[attr-defined]
+        text("UPDATE issues SET is_adhoc = :flag WHERE id = :id"),
+        [{"flag": True, "id": issue_id} for issue_id in issue_ids],
+    )
 
 
 def _add_missing_columns(target_engine: Engine | None = None) -> None:

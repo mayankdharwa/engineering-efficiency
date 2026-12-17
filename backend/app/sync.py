@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from .app_settings import get_app_settings
 from .cycles import CycleMemberKey, format_cycle_label
 from .datetime_util import parse_iso_datetime
 from .linear_client import ISSUE_SYNC_PROJECT_STATUS_NAMES, LinearClient
@@ -150,14 +152,43 @@ def upsert_teams(db: Session, client: LinearClient) -> list[Team]:
     return result
 
 
-def _build_issue(team: Team, remote: dict[str, Any], cycle: Cycle) -> Issue:
+def _label_names(connection: dict[str, Any] | None) -> list[str]:
+    """Names from a Linear ``labels { nodes { name } }`` connection."""
+    nodes = (connection or {}).get("nodes") or []
+    return [node.get("name") for node in nodes if node and node.get("name")]
+
+
+def is_adhoc_labelled(
+    issue_labels: Iterable[str],
+    project_labels: Iterable[str],
+    adhoc_labels: Iterable[str],
+) -> bool:
+    """True when the issue or its project carries any configured adhoc label.
+
+    Names are compared case-insensitively and ignoring surrounding whitespace.
+    """
+    wanted = {label.strip().casefold() for label in adhoc_labels if label.strip()}
+    if not wanted:
+        return False
+    return any(
+        name.strip().casefold() in wanted
+        for name in (*issue_labels, *project_labels)
+    )
+
+
+def _build_issue(
+    team: Team,
+    remote: dict[str, Any],
+    cycle: Cycle,
+    adhoc_labels: Iterable[str],
+) -> Issue:
     issue = Issue(linear_id=remote["id"])
 
     state = remote.get("state") or {}
     assignee = remote.get("assignee") or {}
     creator = remote.get("creator") or {}
     project = remote.get("project") or {}
-    labels = (remote.get("labels") or {}).get("nodes") or []
+    labels = _label_names(remote.get("labels"))
 
     issue.team_id = team.id
     issue.cycle_id = cycle.id
@@ -172,7 +203,10 @@ def _build_issue(team: Team, remote: dict[str, Any], cycle: Cycle) -> Issue:
     issue.assignee_name = assignee.get("displayName") or assignee.get("name")
     issue.creator_name = creator.get("displayName") or creator.get("name")
     issue.project_name = project.get("name")
-    issue.labels = [node.get("name") for node in labels if node.get("name")]
+    issue.labels = labels
+    issue.is_adhoc = is_adhoc_labelled(
+        labels, _label_names(project.get("labels")), adhoc_labels
+    )
     issue.added_to_cycle_at = parse_dt(remote.get("addedToCycleAt"))
     issue.created_at = parse_dt(remote.get("createdAt"))
     issue.updated_at = parse_dt(remote.get("updatedAt"))
@@ -351,6 +385,7 @@ def sync_cycle_issues_only(
     cycle.number = _as_int(remote_cycle.get("number"))
 
     issues = [remote for remote in remote_issues if not remote.get("parent")]
+    adhoc_labels = get_app_settings(db).adhoc_labels
     db.execute(
         delete(Issue).where(
             Issue.team_id == team.id,
@@ -358,7 +393,7 @@ def sync_cycle_issues_only(
         )
     )
     for remote in issues:
-        db.add(_build_issue(team, remote, cycle))
+        db.add(_build_issue(team, remote, cycle, adhoc_labels))
     db.flush()
     return len(issues)
 
@@ -456,8 +491,9 @@ def sync_team_issues(db: Session, client: LinearClient, team: Team) -> SyncSumma
                 Issue.cycle_id == cycle_row.id,
             )
         )
+        adhoc_labels = get_app_settings(db).adhoc_labels
         for remote in issues:
-            db.add(_build_issue(team, remote, cycle_row))
+            db.add(_build_issue(team, remote, cycle_row, adhoc_labels))
         team.current_cycle_id = cycle_row.id
         team.issue_count = len(issues)
     else:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -86,11 +86,20 @@ class UserUpdateIn(BaseModel):
 class AppSettingsOut(BaseModel):
     timezone: str
     day_cutoff_hour: int
+    adhoc_labels: list[str]
 
 
 class AppSettingsIn(BaseModel):
-    timezone: str = Field(min_length=1, max_length=64)
-    day_cutoff_hour: int = Field(ge=0, le=23)
+    """Partial update: omitted (or null) fields keep their stored value."""
+
+    timezone: str | None = Field(default=None, min_length=1, max_length=64)
+    day_cutoff_hour: int | None = Field(default=None, ge=0, le=23)
+    # Linear label names that mark an issue (or a whole project) as adhoc.
+    # Normalised by the router: trimmed, empties dropped, de-duplicated
+    # case-insensitively. An empty result is rejected.
+    adhoc_labels: list[Annotated[str, Field(max_length=255)]] | None = Field(
+        default=None, max_length=50
+    )
 
 
 class TeamOut(BaseModel):

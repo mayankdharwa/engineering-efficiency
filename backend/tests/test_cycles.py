@@ -312,7 +312,10 @@ def test_cycle_hub_migration_rewrites_string_cycle_ids() -> None:
             )
         )
         connection.execute(
-            text("INSERT INTO team_members (id, team_id, linear_id, name) VALUES (5, 1, 'u1', 'Ada')")
+            text(
+                "INSERT INTO team_members (id, team_id, linear_id, name) "
+                "VALUES (5, 1, 'u1', 'Ada')"
+            )
         )
         connection.execute(
             text(

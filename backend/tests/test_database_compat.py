@@ -8,8 +8,10 @@ dialect, and the runtime helpers are exercised on SQLite.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
@@ -19,12 +21,13 @@ import app.models  # noqa: F401  (registers the tables on Base.metadata)
 from app.config import Settings, normalise_database_url
 from app.database import (
     Base,
+    _add_issue_adhoc_column,
     _add_missing_columns,
     _add_project_excluded_column,
     _create_engine,
     _is_transaction_pooler,
 )
-from app.models import Team
+from app.models import AppSettings, Cycle, Issue, Team
 from app.transfer import _reset_sequences
 
 
@@ -195,3 +198,129 @@ def test_create_engine_sqlite_disables_thread_check() -> None:
         assert engine.pool is not None
     finally:
         engine.dispose()
+
+
+def _seed_pre_label_database(engine, timezone: str | None) -> None:
+    """A database as it looked before ``issues.is_adhoc`` existed."""
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    # Cycle starts Monday 00:00 IST == Sunday 18:30 UTC.
+    start = datetime(2026, 10, 4, 18, 30, tzinfo=UTC)
+    with factory() as db:
+        if timezone is not None:
+            db.add(AppSettings(id=1, timezone=timezone, day_cutoff_hour=19))
+        team = Team(id=1, linear_id="t1", key="ENG", name="Engineering")
+        db.add(team)
+        db.flush()
+        db.add(Cycle(id=1, team_id=1, linear_id="c1", starts_at=start))
+        db.add(Cycle(id=2, team_id=1, linear_id="c2", starts_at=None))
+        db.flush()
+        rows = {
+            # Monday 06:00 IST, but already Monday in UTC (after Sunday start).
+            1: (1, datetime(2026, 10, 5, 0, 30, tzinfo=UTC)),
+            # Tuesday 01:30 IST.
+            2: (1, datetime(2026, 10, 5, 20, 0, tzinfo=UTC)),
+            # Sunday 23:30 IST, the day before the cycle starts locally.
+            3: (1, datetime(2026, 10, 4, 18, 0, tzinfo=UTC)),
+            4: (1, None),
+            5: (2, datetime(2026, 10, 9, 9, 0, tzinfo=UTC)),
+        }
+        for issue_id, (cycle_id, added) in rows.items():
+            db.add(
+                Issue(
+                    id=issue_id,
+                    linear_id=f"i{issue_id}",
+                    team_id=1,
+                    cycle_id=cycle_id,
+                    identifier=f"ENG-{issue_id}",
+                    title="Work",
+                    added_to_cycle_at=added,
+                )
+            )
+        db.commit()
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE issues DROP COLUMN is_adhoc"))
+
+
+def _adhoc_flags(engine) -> dict[int, bool]:
+    factory = sessionmaker(bind=engine)
+    with factory() as db:
+        return {issue.id: issue.is_adhoc for issue in db.scalars(select(Issue))}
+
+
+@pytest.mark.parametrize(
+    ("timezone", "expected"),
+    [
+        ("Asia/Kolkata", {1: False, 2: True, 3: False, 4: False, 5: False}),
+        (None, {1: True, 2: True, 3: False, 4: False, 5: False}),
+    ],
+)
+def test_adhoc_column_backfills_legacy_first_day_rule(tmp_path, timezone, expected) -> None:
+    engine = _file_engine(tmp_path)
+    _seed_pre_label_database(engine, timezone)
+    assert "is_adhoc" not in _columns(engine, "issues")
+
+    # Mirror init_db(): the adhoc migration runs before the generic backfill.
+    _add_issue_adhoc_column(engine)
+    _add_missing_columns(engine)
+
+    assert _adhoc_flags(engine) == expected
+    flag = next(c for c in inspect(engine).get_columns("issues") if c["name"] == "is_adhoc")
+    assert flag["nullable"] is False
+
+
+def test_adhoc_backfill_runs_only_once(tmp_path) -> None:
+    engine = _file_engine(tmp_path)
+    _seed_pre_label_database(engine, "Asia/Kolkata")
+    _add_issue_adhoc_column(engine)
+
+    # A later sync reclassifies issues by label; a restart must not undo it.
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE issues SET is_adhoc = 0 WHERE id = 2"))
+        connection.execute(text("UPDATE issues SET is_adhoc = 1 WHERE id = 1"))
+
+    _add_issue_adhoc_column(engine)
+    _add_missing_columns(engine)
+
+    assert _adhoc_flags(engine) == {1: True, 2: False, 3: False, 4: False, 5: False}
+
+
+def test_adhoc_migration_is_noop_on_fresh_database(tmp_path) -> None:
+    engine = _file_engine(tmp_path)
+    _add_issue_adhoc_column(engine)  # no tables yet
+    Base.metadata.create_all(engine)
+    before = _columns(engine, "issues")
+    _add_issue_adhoc_column(engine)
+    assert _columns(engine, "issues") == before
+
+
+def test_missing_adhoc_labels_setting_is_added(tmp_path) -> None:
+    engine = _file_engine(tmp_path)
+    Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO app_settings "
+                "(id, timezone, day_cutoff_hour, created_at, updated_at) "
+                "VALUES (1, 'UTC', 19, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            )
+        )
+        connection.execute(text("ALTER TABLE app_settings DROP COLUMN adhoc_labels"))
+
+    _add_missing_columns(engine)
+
+    assert "adhoc_labels" in _columns(engine, "app_settings")
+    with engine.connect() as connection:
+        value = connection.execute(text("SELECT adhoc_labels FROM app_settings")).scalar()
+    assert value is None  # readers fall back to the default label list
+
+
+def test_postgres_adhoc_flag_default_is_native() -> None:
+    from sqlalchemy.schema import CreateColumn
+
+    ddl = str(
+        CreateColumn(Base.metadata.tables["issues"].c.is_adhoc).compile(
+            dialect=postgresql.dialect()
+        )
+    )
+    assert ddl == "is_adhoc BOOLEAN DEFAULT false NOT NULL"

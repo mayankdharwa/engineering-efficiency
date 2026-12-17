@@ -14,7 +14,6 @@ from app.metrics import (
     _adhoc_by_day,
     _days_passed_fraction,
     _expected_points,
-    _is_adhoc,
     _progress_fraction,
     _velocity_trend,
     compute_team_metrics,
@@ -203,34 +202,41 @@ def test_cycle_calendar_dates_are_half_open_in_timezone() -> None:
 
 def test_adhoc_by_day_groups_points_and_skips_planned() -> None:
     start = datetime(2026, 10, 5, 0, 0, tzinfo=UTC)
+    # Attached after the first day but not labelled adhoc: planned.
     planned = _issue(3.0, None)
     planned.assignee_linear_id = "u1"
     planned.assignee_name = "Ada"
-    planned.added_to_cycle_at = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
+    planned.added_to_cycle_at = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
+    planned.is_adhoc = False
 
     ada_first = _issue(2.0, None)
     ada_first.assignee_linear_id = "u1"
     ada_first.assignee_name = "Ada"
     ada_first.added_to_cycle_at = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
+    ada_first.is_adhoc = True
 
     ada_second = _issue(1.0, None)
     ada_second.assignee_linear_id = "u1"
     ada_second.assignee_name = "Ada"
     ada_second.added_to_cycle_at = datetime(2026, 10, 6, 15, 0, tzinfo=UTC)
+    ada_second.is_adhoc = True
 
     grace = _issue(4.0, None)
     grace.assignee_linear_id = "u2"
     grace.assignee_name = "Grace"
     grace.added_to_cycle_at = datetime(2026, 10, 7, 10, 0, tzinfo=UTC)
+    grace.is_adhoc = True
 
     unestimated = _issue(2.0, None)
     unestimated.estimate = None
     unestimated.assignee_linear_id = "u2"
     unestimated.added_to_cycle_at = datetime(2026, 10, 7, 11, 0, tzinfo=UTC)
+    unestimated.is_adhoc = True
 
     unassigned = _issue(2.0, None)
     unassigned.assignee_linear_id = None
     unassigned.added_to_cycle_at = datetime(2026, 10, 8, 10, 0, tzinfo=UTC)
+    unassigned.is_adhoc = True
 
     points = _adhoc_by_day(
         [planned, ada_first, ada_second, grace, unestimated, unassigned],
@@ -246,13 +252,32 @@ def test_adhoc_by_day_groups_points_and_skips_planned() -> None:
     ]
 
 
-def test_is_adhoc_uses_configured_timezone() -> None:
-    start = datetime(2026, 10, 5, 0, 0, tzinfo=UTC)  # Monday
-    # 2026-10-05 20:00 UTC is still Monday in UTC but Tuesday 01:30 in IST.
+def test_adhoc_by_day_counts_first_day_adhoc_work() -> None:
+    """Labelled work attached on the cycle's first day is adhoc too."""
+    start = datetime(2026, 10, 5, 0, 0, tzinfo=UTC)
     issue = _issue(2.0, None)
-    issue.added_to_cycle_at = datetime(2026, 10, 5, 20, 0, tzinfo=UTC)
-    assert _is_adhoc(issue, start, UTC_ZONE) is False
-    assert _is_adhoc(issue, start, KOLKATA) is True
+    issue.assignee_linear_id = "u1"
+    issue.added_to_cycle_at = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
+    issue.is_adhoc = True
+
+    points = _adhoc_by_day([issue], start, UTC_ZONE, {"u1": "ada.l"}, {})
+    assert [(row.date, row.points) for row in points] == [("2026-10-05", 2.0)]
+
+
+def test_adhoc_by_day_falls_back_to_cycle_start_without_attach_time() -> None:
+    # Monday 00:00 IST.
+    start = datetime(2026, 10, 4, 18, 30, tzinfo=UTC)
+    issue = _issue(3.0, None)
+    issue.assignee_linear_id = "u1"
+    issue.added_to_cycle_at = None
+    issue.is_adhoc = True
+
+    points = _adhoc_by_day([issue], start, KOLKATA, {"u1": "ada.l"}, {})
+    assert [(row.date, row.assignee, row.points) for row in points] == [
+        ("2026-10-05", "ada.l", 3.0)
+    ]
+    # Neither an attach time nor a cycle start: nowhere to put it.
+    assert _adhoc_by_day([issue], None, KOLKATA, {"u1": "ada.l"}, {}) == []
 
 
 def test_compute_team_metrics_honours_app_settings(monkeypatch) -> None:
@@ -278,41 +303,54 @@ def test_compute_team_metrics_honours_app_settings(monkeypatch) -> None:
         db.flush()
         team.current_cycle_id = cycle.id
         db.add(AppSettings(id=1, timezone="Asia/Kolkata", day_cutoff_hour=19))
-        # 2026-10-05 00:30 UTC is Monday 06:00 IST (the cycle's first local day,
-        # so planned) but Sunday's UTC date is before the start, then Monday's
-        # UTC date is after it (adhoc) when the timezone is UTC.
+        # Attached after the first day in both timezones, but adhoc now comes
+        # only from the stored label flag, so the timezone does not affect it.
         db.add(
             Issue(
                 linear_id="i1",
                 team_id=team.id,
                 identifier="ENG-1",
-                title="Boundary work",
+                title="Late but planned",
                 estimate=2.0,
                 state_type="started",
                 cycle_id=cycle.id,
+                added_to_cycle_at=datetime(2026, 10, 6, 6, 0, tzinfo=UTC),
+            )
+        )
+        db.add(
+            Issue(
+                linear_id="i2",
+                team_id=team.id,
+                identifier="ENG-2",
+                title="Labelled adhoc",
+                estimate=3.0,
+                state_type="started",
+                cycle_id=cycle.id,
+                is_adhoc=True,
                 added_to_cycle_at=datetime(2026, 10, 5, 0, 30, tzinfo=UTC),
             )
         )
         db.commit()
 
-        # Wednesday 13:30 UTC == 19:00 IST: Mon/Tue/Wed count, so 3/10. The
-        # issue is on the start day in IST, so it is planned rather than adhoc.
+        # Wednesday 13:30 UTC == 19:00 IST: Mon/Tue/Wed count, so 3/10.
         monkeypatch.setattr(
             "app.metrics.utcnow", lambda: datetime(2026, 10, 7, 13, 30, tzinfo=UTC)
         )
         metrics = compute_team_metrics(db, team)
         assert metrics.progress == 0.3
-        assert metrics.total_adhoc_points == 0.0
+        assert metrics.total_adhoc_points == 3.0
+        assert metrics.total_planned_points == 2.0
 
         # Switching to UTC: the same instant is only Tuesday (before the 19:00
-        # cutoff) and the issue now falls after the UTC start date.
+        # cutoff). Adhoc points are unchanged.
         ist_row = db.get(AppSettings, 1)
         assert ist_row is not None
         ist_row.timezone = "UTC"
         db.commit()
         metrics = compute_team_metrics(db, team)
         assert metrics.progress == 0.2
-        assert metrics.total_adhoc_points == 2.0
+        assert metrics.total_adhoc_points == 3.0
+        assert metrics.total_planned_points == 2.0
 
 
 def test_compute_team_metrics_only_counts_active_cycle() -> None:
@@ -418,6 +456,7 @@ def test_compute_team_metrics_adhoc_by_day(monkeypatch) -> None:
                 estimate=2.0,
                 state_type="started",
                 cycle_id=cycle.id,
+                is_adhoc=True,
                 assignee_linear_id="u1",
                 assignee_name="Ada",
                 added_to_cycle_at=datetime(2026, 10, 6, 4, 0, tzinfo=UTC),

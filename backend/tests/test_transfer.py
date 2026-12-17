@@ -365,3 +365,61 @@ def test_import_rejects_empty_or_non_json_zip() -> None:
     no_json = client.post("/api/config/import", content=buffer.getvalue())
     assert no_json.status_code == 400
     assert "does not contain a JSON export" in no_json.json()["detail"]
+
+
+def test_export_round_trips_adhoc_flag_and_labels() -> None:
+    client, sessions = _make_client()
+    _seed(sessions)
+    with sessions() as db:
+        issue = db.get(Issue, 1)
+        settings = db.get(AppSettings, 1)
+        assert issue is not None and settings is not None
+        issue.is_adhoc = True
+        settings.adhoc_labels = ["Adhoc", "Interrupt"]
+        db.commit()
+
+    exported = _exported(client)
+    assert exported["tables"]["issues"][0]["is_adhoc"] is True
+    assert exported["tables"]["app_settings"][0]["adhoc_labels"] == ["Adhoc", "Interrupt"]
+
+    assert client.post("/api/config/import", json=exported).status_code == 200
+    with sessions() as db:
+        issue = db.get(Issue, 1)
+        settings = db.get(AppSettings, 1)
+        assert issue is not None and settings is not None
+        assert issue.is_adhoc is True
+        assert settings.adhoc_labels == ["Adhoc", "Interrupt"]
+
+
+def test_import_of_pre_label_snapshot_keeps_legacy_adhoc() -> None:
+    """A snapshot without is_adhoc / adhoc_labels imports with the old rule."""
+    client, sessions = _make_client()
+    _seed(sessions)
+    exported = _exported(client)
+
+    issues = exported["tables"]["issues"]
+    # Seeded cycle starts 2026-10-04 00:00 UTC; the app timezone is IST.
+    planned = dict(issues[0], added_to_cycle_at="2026-10-04T10:00:00+00:00")
+    late = dict(
+        issues[0], id=2, linear_id="i2", identifier="ENG-2",
+        added_to_cycle_at="2026-10-05T10:00:00+00:00",
+    )
+    unknown = dict(
+        issues[0], id=3, linear_id="i3", identifier="ENG-3", added_to_cycle_at=None
+    )
+    for row in (planned, late, unknown):
+        row.pop("is_adhoc")
+    exported["tables"]["issues"] = [planned, late, unknown]
+    exported["tables"]["app_settings"][0].pop("adhoc_labels")
+
+    imported = client.post("/api/config/import", json=exported)
+    assert imported.status_code == 200, imported.text
+
+    with sessions() as db:
+        flags = {issue.id: issue.is_adhoc for issue in db.scalars(select(Issue))}
+        assert flags == {1: False, 2: True, 3: False}
+        settings = db.get(AppSettings, 1)
+        assert settings is not None
+        assert settings.adhoc_labels is None
+
+    assert client.get("/api/settings").json()["adhoc_labels"] == ["Adhoc"]
