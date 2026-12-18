@@ -9,10 +9,19 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.database import Base
-from app.models import Cycle, CycleMembership, Issue, MemberGroup, Team, TeamMember
+from app.models import (
+    AppSettings,
+    Cycle,
+    CycleMembership,
+    Issue,
+    MemberGroup,
+    Team,
+    TeamMember,
+)
 from app.sync import (
     CycleMismatchError,
     finalize_team_cycle,
+    is_adhoc_labelled,
     sync_cycle_issues_only,
     sync_team_issues,
     upsert_teams,
@@ -396,7 +405,15 @@ def test_new_cycle_copies_group_and_capacity_not_leave() -> None:
         client = _FakeSyncClient(
             {"id": "new", "name": "Cycle 5", "number": 5},
             [],
-            [{"id": "u1", "name": "Ada", "displayName": "Ada", "active": True, "isAssignable": True}],
+            [
+                {
+                    "id": "u1",
+                    "name": "Ada",
+                    "displayName": "Ada",
+                    "active": True,
+                    "isAssignable": True,
+                }
+            ],
         )
         sync_team_issues(db, client, team)
 
@@ -565,3 +582,117 @@ def test_finalize_without_refresh_when_linear_still_on_same_cycle() -> None:
         assert summary.advanced is False
         assert cycle.is_finalized
         assert team.current_cycle_id == cycle.id
+
+
+@pytest.mark.parametrize(
+    ("issue_labels", "project_labels", "adhoc_labels", "expected"),
+    [
+        (["Adhoc"], [], ["Adhoc"], True),
+        ([], ["Adhoc"], ["Adhoc"], True),
+        (["Adhoc"], ["Adhoc"], ["Adhoc"], True),
+        (["Bug"], ["Platform"], ["Adhoc"], False),
+        ([], [], ["Adhoc"], False),
+        (["ADHOC"], [], ["adhoc"], True),
+        ([], [" adHoc "], ["Adhoc"], True),
+        (["Interrupt"], [], ["Adhoc", "Interrupt"], True),
+        (["Adhoc"], [], ["Interrupt"], False),
+        (["Adhoc"], ["Adhoc"], [], False),
+        (["Adhoc-ish"], [], ["Adhoc"], False),
+    ],
+)
+def test_is_adhoc_labelled(
+    issue_labels: list[str],
+    project_labels: list[str],
+    adhoc_labels: list[str],
+    expected: bool,
+) -> None:
+    assert is_adhoc_labelled(issue_labels, project_labels, adhoc_labels) is expected
+
+
+def _remote_issue(linear_id: str, *, labels=(), project=None) -> dict:
+    remote = {
+        "id": linear_id,
+        "identifier": linear_id.upper(),
+        "title": linear_id,
+        "estimate": 2.0,
+        "state": {"name": "Todo", "type": "unstarted"},
+        "labels": {"nodes": [{"name": name} for name in labels]},
+        "addedToCycleAt": "2026-10-06T09:00:00.000Z",
+    }
+    if project is not None:
+        remote["project"] = project
+    return remote
+
+
+def _adhoc_flags(db: Session, cycle: Cycle) -> dict[str, bool]:
+    return {
+        issue.linear_id: issue.is_adhoc
+        for issue in db.scalars(select(Issue).where(Issue.cycle_id == cycle.id))
+    }
+
+
+def test_sync_sets_is_adhoc_from_issue_and_project_labels() -> None:
+    engine = create_engine("sqlite://", future=True)
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as db:
+        team = Team(linear_id="t1", key="ENG", name="Engineering")
+        db.add(team)
+        db.flush()
+        stored = _add_cycle(db, team, "c1", name="Cycle 4", number=4)
+        team.current_cycle_id = stored.id
+        db.commit()
+
+        adhoc_project = {
+            "name": "Support",
+            "labels": {"nodes": [{"name": "adhoc"}, {"name": "Ops"}]},
+        }
+        plain_project = {"name": "Platform", "labels": {"nodes": [{"name": "Ops"}]}}
+        issues = [
+            _remote_issue("labelled", labels=["Bug", "Adhoc"], project=plain_project),
+            _remote_issue("project", labels=["Bug"], project=adhoc_project),
+            _remote_issue("plain", labels=["Bug"], project=plain_project),
+            _remote_issue("no-project"),
+            # Older payload shape without project labels.
+            _remote_issue("bare-project", project={"name": "Legacy"}),
+        ]
+        client = _FakeSyncClient({"id": "c1", "name": "Cycle 4", "number": 4}, issues, [])
+        sync_team_issues(db, client, team)
+
+        assert _adhoc_flags(db, stored) == {
+            "labelled": True,
+            "project": True,
+            "plain": False,
+            "no-project": False,
+            "bare-project": False,
+        }
+
+
+def test_sync_uses_configured_adhoc_labels() -> None:
+    engine = create_engine("sqlite://", future=True)
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as db:
+        team = Team(linear_id="t1", key="ENG", name="Engineering")
+        db.add(team)
+        db.flush()
+        stored = _add_cycle(db, team, "c1", name="Cycle 4", number=4)
+        team.current_cycle_id = stored.id
+        db.add(AppSettings(id=1, adhoc_labels=["Interrupt"]))
+        db.commit()
+
+        issues = [
+            _remote_issue("default-name", labels=["Adhoc"]),
+            _remote_issue(
+                "custom",
+                project={"name": "Ops", "labels": {"nodes": [{"name": "INTERRUPT"}]}},
+            ),
+        ]
+        cycle = {"id": "c1", "name": "Cycle 4", "number": 4}
+        client = _FakeSyncClient(cycle, issues, [])
+        sync_team_issues(db, client, team)
+        assert _adhoc_flags(db, stored) == {"default-name": False, "custom": True}
+
+        # The closing-cycle refresh path classifies the same way.
+        sync_cycle_issues_only(db, client, team, stored)
+        assert _adhoc_flags(db, stored) == {"default-name": False, "custom": True}

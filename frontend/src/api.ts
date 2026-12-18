@@ -1,6 +1,7 @@
 import type { ProjectRangeMonths } from './lib/projectRange'
 import type { Scope } from './lib/scope'
 import type {
+  AppSettingsIn,
   AppSettingsOut,
   AuthStatusOut,
   ConnectionTestOut,
@@ -114,7 +115,7 @@ export const api = {
   testConnection: () => request<ConnectionTestOut>('/config/test', { method: 'POST' }),
 
   getSettings: () => request<AppSettingsOut>('/settings'),
-  updateSettings: (payload: { timezone: string; day_cutoff_hour: number }) =>
+  updateSettings: (payload: AppSettingsIn) =>
     request<AppSettingsOut>('/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),

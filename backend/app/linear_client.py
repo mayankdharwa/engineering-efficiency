@@ -37,6 +37,9 @@ query Teams($after: String) {
 }
 """
 
+# ``project.labels`` feeds the adhoc rule (a project label marks all of its
+# issues adhoc). It is capped so 100 issues per page stay well inside Linear's
+# query-complexity budget; a connection without ``first`` counts as 50.
 _CYCLE_ISSUE_FIELDS = """
           id
           identifier
@@ -53,7 +56,7 @@ _CYCLE_ISSUE_FIELDS = """
           state { name type }
           assignee { id name displayName }
           creator { name displayName }
-          project { name }
+          project { name labels(first: 20) { nodes { name } } }
           cycle { id name number }
           labels { nodes { name } }
           addedToCycleAt

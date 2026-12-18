@@ -37,6 +37,15 @@ export interface ConnectionTestOut {
 export interface AppSettingsOut {
   timezone: string
   day_cutoff_hour: number
+  /** Labels (case-insensitive) that mark an issue or its project as adhoc. */
+  adhoc_labels: string[]
+}
+
+/** Partial settings update: omitted fields keep their saved value. */
+export interface AppSettingsIn {
+  timezone?: string
+  day_cutoff_hour?: number
+  adhoc_labels?: string[]
 }
 
 export interface TeamOut {

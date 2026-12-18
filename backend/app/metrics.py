@@ -14,10 +14,14 @@ Definitions (confirmed with product):
   capacity.
 * ``taken``  = sum of estimates assigned to the member (a null estimate is 0).
 * ``done``   = sum of estimates for issues in a completed state.
-* ``adhoc``  = sum of estimates for issues attached to the cycle *after its
-  first day* (``added_to_cycle_at`` on a later date than the cycle start).
+* ``adhoc``  = sum of estimates for issues flagged ``is_adhoc``. The flag is
+  decided at sync time: an issue is adhoc when it, or its Linear project,
+  carries one of the configured adhoc labels (``AppSettings.adhoc_labels``,
+  default ``["Adhoc"]``). Finalized cycles are not re-synced, so they keep the
+  classification they were closed with.
   ``adhoc_by_day`` breaks those points down by the local calendar date they
-  were attached and by assignee; ``adhoc_dates`` is every calendar day in the
+  were attached to the cycle (the cycle's start date when Linear has no
+  attach time) and by assignee; ``adhoc_dates`` is every calendar day in the
   cycle so the chart axis stays complete even when a day has no adhoc work.
 * ``planned`` = ``taken - adhoc``.
 
@@ -388,7 +392,7 @@ def compute_team_metrics(
         bucket.taken += estimate
         if issue.is_completed:
             bucket.done += estimate
-        if _is_adhoc(issue, cycle.starts_at, zone):
+        if issue.is_adhoc:
             bucket.adhoc += estimate
         if issue.estimate is None:
             bucket.unestimated += 1
@@ -607,15 +611,17 @@ def _adhoc_by_day(
 ) -> list[AdhocByDayPoint]:
     """Adhoc points attached on each calendar day, grouped by assignee.
 
-    Unestimated issues contribute 0 and are omitted. Planned work (attached on
-    the cycle's first day) is excluded.
+    Only issues flagged ``is_adhoc`` count. Each is placed on the local date it
+    was attached to the cycle, or on the cycle's start date when Linear did not
+    record one (skipped when neither is known). Unestimated issues contribute 0
+    and are omitted.
     """
     buckets: dict[tuple[str, str | None], float] = {}
     issue_name: dict[str | None, str] = {}
     for issue in issues:
-        if not _is_adhoc(issue, starts_at, tz):
+        if not issue.is_adhoc:
             continue
-        added = issue.added_to_cycle_at
+        added = issue.added_to_cycle_at or starts_at
         if added is None:
             continue
         points = issue.estimate or 0.0
@@ -648,19 +654,6 @@ def _adhoc_by_day(
             )
         )
     return rows
-
-
-def _is_adhoc(issue: Issue, cycle_start: datetime | None, tz: ZoneInfo) -> bool:
-    """Adhoc work = attached strictly after the cycle's first day.
-
-    Anything attached on the cycle's start date counts as planned; only work
-    attached from the second day onwards is adhoc. Calendar days are resolved in
-    the configured working timezone.
-    """
-    added = issue.added_to_cycle_at
-    if added is None or cycle_start is None:
-        return False
-    return _to_local(added, tz).date() > _to_local(cycle_start, tz).date()
 
 
 def _comparable(value: datetime) -> datetime:

@@ -100,6 +100,8 @@ class AppSettings(Base):
     ``timezone`` is an IANA name (e.g. ``Asia/Kolkata``) that defines the
     working calendar used to decide which day "now" falls on. ``day_cutoff_hour``
     is the local hour (0-23) after which the current day counts as elapsed.
+    ``adhoc_labels`` lists the Linear label names (matched case-insensitively)
+    that mark an issue, or every issue in a project, as adhoc work.
     """
 
     __tablename__ = "app_settings"
@@ -107,6 +109,9 @@ class AppSettings(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     timezone: Mapped[str] = mapped_column(String(64), default="UTC")
     day_cutoff_hour: Mapped[int] = mapped_column(Integer, default=19)
+    # NULL means "not customised": readers fall back to
+    # ``app.app_settings.DEFAULT_ADHOC_LABELS``.
+    adhoc_labels: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utcnow, onupdate=utcnow
@@ -180,8 +185,13 @@ class Issue(Base):
 
     labels: Mapped[list[str]] = mapped_column(JSON, default=list)
 
+    # Adhoc work: decided at sync time from the issue's labels and its
+    # project's labels (see ``app.sync.is_adhoc_labelled``) and stored, so a
+    # finalized cycle keeps the classification it was closed with.
+    is_adhoc: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
     # When Linear recorded the issue as being attached to its cycle. Used to
-    # classify "adhoc" work (added after the cycle started).
+    # place adhoc work on a day in the adhoc-by-day chart.
     added_to_cycle_at: Mapped[datetime | None] = mapped_column(
         UTCDateTime, nullable=True
     )

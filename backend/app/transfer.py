@@ -1,8 +1,11 @@
 """Shareable database snapshot: export and import everything except secrets.
 
 The Linear API key (and the rest of ``linear_config``) stays on the machine that
-owns it. Nested JSON payloads are scrubbed of common secret field names so a
-token that landed in ``issues.raw`` is not copied into the file.
+owns it. ``app_settings`` (timezone, cutoff, adhoc labels) and ``issues.is_adhoc``
+travel with the snapshot; a snapshot from before those columns existed imports
+with the defaults (and legacy adhoc classification, see ``_upgrade_legacy_adhoc``).
+Nested JSON payloads are scrubbed of common secret field names so a token that
+landed in ``issues.raw`` is not copied into the file.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from sqlalchemy import DateTime, delete, inspect, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.types import TypeDecorator
 
+from .database import legacy_first_day_adhoc_ids, mark_issues_adhoc
 from .datetime_util import parse_iso_datetime
 from .models import (
     CURRENT_SCHEMA_VERSION,
@@ -227,6 +231,27 @@ def _replace_shareable(db: Session, tables: dict[str, list[dict[str, Any]]]) -> 
         for row in tables[model.__tablename__]:
             db.add(model(**_coerce_row(model, row)))
         db.flush()
+
+    _upgrade_legacy_adhoc(db, tables["issues"])
+
+
+def _upgrade_legacy_adhoc(db: Session, issue_rows: list[dict[str, Any]]) -> None:
+    """Classify issues from a snapshot taken before ``issues.is_adhoc`` existed.
+
+    Such rows would otherwise import as not adhoc and change past cycles'
+    numbers. They get the same one-off legacy backfill as an upgraded database
+    (see ``app.database._add_issue_adhoc_column``).
+    """
+    legacy_ids = [
+        row["id"]
+        for row in issue_rows
+        if "is_adhoc" not in row and isinstance(row.get("id"), int)
+    ]
+    if not legacy_ids:
+        return
+    connection = db.connection()
+    mark_issues_adhoc(connection, legacy_first_day_adhoc_ids(connection, legacy_ids))
+    db.expire_all()
 
 
 def _row_to_dict(row: object) -> dict[str, Any]:

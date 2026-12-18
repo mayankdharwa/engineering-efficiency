@@ -154,8 +154,8 @@ export function AdhocByDayChart({ dates, points }: AdhocByDayChartProps) {
       <CardHeader>
         <CardTitle>Adhoc points by day</CardTitle>
         <CardDescription>
-          Share of adhoc points attached each day, by assignee. Adhoc is work added after
-          the first day.
+          Share of adhoc points by the day each issue joined the cycle, by assignee.
+          Adhoc is work labelled Adhoc, on the issue or its project.
         </CardDescription>
       </CardHeader>
       <CardContent>
