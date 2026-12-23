@@ -83,6 +83,36 @@ In the group and per-person tables:
   fraction (`taken/capacity` and `planned/taken`). Values below 100% are amber;
   values above 100% are red; exactly 100% is neutral.
 
+## Delivery flow metrics
+
+Projects move through Linear project statuses: Backlog → Under Consideration →
+With Product & Design → PRD Drafted → PRD Complete → Scoped for Sprint →
+Engineering Planning → Dev In Progress → Ready for QA → QA In Progress → Ready
+for UAT → Release In Progress → Completed, plus **Paused** and **Intermittent
+Progress** outside the pipeline. Stages are matched to statuses **by id**, so
+renaming a status in Linear keeps its history. Older statuses that are not in
+the pipeline still appear in the timeline under the name they had at the time.
+
+- **Sync scope.** A project refresh downloads issues and the activity log for
+  projects at PRD Drafted or later, Paused or Intermittent Progress. A
+  Completed project is downloaded once after it completes and then left alone
+  until it is reopened. Earlier stages keep the summary-only sync.
+- All durations are **calendar days**. Time in a stage adds up **every visit**;
+  the visit count is shown as “×2”.
+- **Solutioning Duration** = time in PRD Drafted. **Engineering
+  Waitlist** = PRD Complete. **Planning Duration** = Engineering Planning.
+  **QA Waitlist** = Ready for QA. **UAT Waitlist** = Ready for UAT. The
+  tiles show the median over projects that have *left*
+  the stage; a project still in it shows its time so far, marked “+”.
+- **UAT Loop** = each move out of Ready for UAT to an earlier stage, Paused
+  or Intermittent Progress. Moves to Release In Progress or Completed do not
+  count. The tile averages it over projects that reached Ready for UAT.
+- **Lead Time** = first move into Under Consideration → last move into
+  Completed. A project that never entered Under Consideration starts when it
+  first left Backlog, or at its Linear creation date if it was created past
+  Backlog. **Passive** time is Paused + Intermittent Progress; **active** is
+  the rest, so lead = active + passive. The tile uses completed projects only.
+
 ## Stack
 
 | Layer     | Choice                                                                 |
@@ -266,17 +296,59 @@ mounted at `/data`.
     same definitions as Cycles, including the working timezone and day cutoff.
 11. Open **Projects** and pick a team. **Refresh** downloads that team's Linear
    projects and their issues (a separate sync from cycle refresh; archived
-   projects are not kept). Headline cards show project count, points and total
-   cost. Filter by Linear project state (defaults to **started** and
-   **completed**). The bar chart and table list cost, points and done points;
-   select a row to inspect that project's issues (**Show done** defaults on).
+   projects are not kept). The headline tiles are the delivery-flow metrics
+   (see *Delivery flow metrics* below), followed by **Waiting now**: the
+   projects sitting in PRD Complete, Ready for QA and Ready for UAT, one
+   column per stage, longest wait first. The **stage filter** beside Refresh
+   picks which projects every card below it lists: Project details, the
+   stage timeline and stage durations. It filters by
+   pipeline stage (from the project's Linear status, as mapped under
+   **Settings → Project Stages**), grouped as **Product**
+   (Backlog to PRD Complete), **Engineering** (Paused and Intermittent
+   Progress, then Scoped for Sprint to Release In Progress), **Completed** and
+   **Other** (Canceled, statuses outside the pipeline, Excluded). Ticking a
+   group picks all of its stages; each stage can also be picked alone. It
+   defaults to PRD Drafted, PRD Complete and all of Engineering. The
+   headline tiles and Waiting now ignore it. **Project details** shows where
+   each project is: Stage, Due Date, **Product Start** (start of lead time),
+   **Eng Start** (the latest move into Engineering Planning, or the first into
+   Dev In Progress for a project that skipped it), **QA Start** (the first move
+   into Ready for QA, or QA In Progress if it skipped that), **Done** (when a
+   completed project was completed) and **Progress** (percent of points done,
+   with done/total points). A due date is the outcome of Engineering Planning:
+   it shows from Scoped for Sprint on, and a missing one is flagged from Dev In
+   Progress on (not while Paused or Intermittent). Product-stage projects show
+   a dash for Due Date, Eng Start and QA Start. The person-load chart orders
+   bars by Eng Start. Linear's own project start date is not shown. Select a
+   row to inspect that project's issues (**Show done** defaults on).
    Canceled issues stay in the issue list but are excluded from points and cost.
-   A separate **Due date trajectory** chart shows each project's start date and
-   every due date it has had. Green runs from the start to the first due date,
-   and amber marks each later due-date change, using the project's Linear
-   activity log. A black dotted line marks a due date pulled earlier or one set
-   before the project started, so the final done date is read at the actual
-   finish rather than the superseded plan.
+   The **Stage timeline** draws one line per project in calendar time, from the
+   start of its lead time to completion (or today), coloured by product,
+   waiting, engineering, passive and other time. Every due date the project has
+   had sits on the same row: **S** marks the start of lead time, **D** the
+   current due date, open dots are earlier ones, and a dotted line above the
+   row marks a due date that was pulled in (moved earlier). A check marks
+   completion and a dashed line marks today; for an open project a grey dashed
+   line runs on from today to a due date still ahead. The date range fits most
+   projects: a start date past the usual outlier fence (1.5 spreads before the
+   lower quartile), or a due date very far ahead (3 spreads), is cut at the edge
+   and labelled there, and **Show full range** brings it back. Sort by lead
+   time, lead start, current due date or name.
+   Stage chips are the same in both tables. Product is sky: outline for
+   Backlog, Under Consideration, With Product & Design and PRD Drafted, filled
+   for PRD Complete. Engineering is outline while queued and filled while being
+   worked on: brick outline for Paused and Intermittent Progress, violet for
+   building (Engineering Planning, then Dev In Progress) and green for checking
+   and shipping (Scoped For Sprint, Ready for QA and Ready for UAT, then QA In
+   Progress and Release In Progress). Completed is the solid primary chip. The
+   Stage column sorts in that pipeline order.
+   **Stage durations** is the per-project table of stage times (no Stage
+   column; Project details has it), with CSV export. A value is
+   amber when it is slower than 9 in 10 projects that finished that stage, once
+   at least 10 have.
+   Selecting a project adds its **Stage history** to the detail card. Which
+   Linear status backs each stage is set under **Settings → Project Stages**
+   (matched by name until changed).
 12. To share a local copy, open **Settings → Import / Export**. **Download
     export** writes a zip containing a JSON snapshot of teams, cycles, issues,
     groups, costs, projects and settings. The Linear API key, login account,
@@ -335,6 +407,8 @@ mounted at `/data`.
 | GET    | `/api/teams/{id}/analytics` | Velocity, bandwidth, and planning for the last six cycles |
 | GET    | `/api/teams/{id}/projects`  | Stored projects with points, cost, due-date history and nested issues |
 | POST   | `/api/teams/{id}/projects/refresh` | Download the team's Linear projects and their issues |
+| GET    | `/api/settings/project-stages` | Delivery-flow stages and the Linear status each one uses |
+| PUT    | `/api/settings/project-stages` | Pick the status for one or more stages (`null` = match by name) |
 
 Omitting `cycle_id` uses the team's current cycle. Every route except
 `/api/health` and the public `/api/auth/*` endpoints requires the session
@@ -379,6 +453,10 @@ Tables:
   cycle `issues` so a project refresh never rewrites cycle history.
 - `project_due_date_changes` — target-date changes from each project's Linear
   activity log. Replaced on project refresh.
+- `project_status_changes` — status changes from the same activity log (status
+  id plus the name it had at the time). Replaced on project refresh.
+- `project_statuses` — the workspace's Linear project statuses, refreshed on
+  every project refresh; the delivery-flow stage map points at these by id.
 - `sync_runs` — audit log of every import/refresh (`teams`, `issues`, or
   `projects`).
 - `schema_version` — records the applied local schema version. Not included in

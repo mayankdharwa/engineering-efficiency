@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 import httpx
@@ -119,7 +120,8 @@ _PROJECT_NODE_FIELDS = """
         id
         name
         state
-        status { name type }
+        status { id name type }
+        createdAt
         startDate
         targetDate
         completedAt
@@ -177,6 +179,15 @@ query ProjectHistory($projectId: String!, $after: String) {
       nodes { id createdAt entries }
       pageInfo { hasNextPage endCursor }
     }
+  }
+}
+"""
+
+PROJECT_STATUSES_QUERY = """
+query ProjectStatuses($after: String) {
+  projectStatuses(first: 100, after: $after) {
+    nodes { id name type position archivedAt }
+    pageInfo { hasNextPage endCursor }
   }
 }
 """
@@ -398,17 +409,37 @@ class LinearClient:
             team_linear_id, TEAM_PROJECTS_WITHOUT_HISTORY_QUERY, None
         )
 
-    def team_projects(self, team_linear_id: str) -> list[dict[str, Any]]:
-        """Return Planning and In Progress projects, including due-date activity.
+    def project_statuses(self) -> list[dict[str, Any]]:
+        """Return the workspace's project statuses (id, name, type, position)."""
+        statuses: list[dict[str, Any]] = []
+        after: str | None = None
+        seen_cursors: set[str] = set()
+        while True:
+            data = self._post(PROJECT_STATUSES_QUERY, {"after": after})
+            connection = data.get("projectStatuses") or {}
+            statuses.extend(connection.get("nodes") or [])
+            page = connection.get("pageInfo") or {}
+            after = page.get("endCursor")
+            if not page.get("hasNextPage") or not after or after in seen_cursors:
+                return statuses
+            seen_cursors.add(after)
+
+    def team_projects(
+        self, team_linear_id: str, status_ids: Iterable[str]
+    ) -> list[dict[str, Any]]:
+        """Return the team's projects in ``status_ids``, including activity.
 
         Other statuses are omitted so their activity logs are not downloaded
         on every refresh. History is nested in the project query. When Linear
         rejects that query as too complex, projects are loaded first and each
         history connection is fetched on its own.
         """
+        project_filter = project_status_filter(status_ids)
+        if project_filter is None:
+            return []
         try:
             return self._team_project_pages(
-                team_linear_id, TEAM_PROJECTS_QUERY, _ISSUE_SYNC_PROJECT_FILTER
+                team_linear_id, TEAM_PROJECTS_QUERY, project_filter
             )
         except LinearError as exc:
             if not _is_complexity_error(exc):
@@ -416,7 +447,7 @@ class LinearClient:
         projects = self._team_project_pages(
             team_linear_id,
             TEAM_PROJECTS_WITHOUT_HISTORY_QUERY,
-            _ISSUE_SYNC_PROJECT_FILTER,
+            project_filter,
         )
         for project in projects:
             project_id = project.get("id")
@@ -465,16 +496,24 @@ class LinearClient:
                 return projects
             after = page.get("endCursor")
 
-    def team_project_issues(self, team_linear_id: str) -> list[dict[str, Any]]:
-        """Return this team's issues on Planning and In Progress projects.
+    def team_project_issues(
+        self, team_linear_id: str, status_ids: Iterable[str]
+    ) -> list[dict[str, Any]]:
+        """Return this team's issues on projects in ``status_ids``.
 
         Issues owned by another team on the same project are not included.
         Load those with ``project_issues``. Other project statuses are omitted
         because a team refresh leaves their stored issues in place.
         """
+        project_filter = project_status_filter(status_ids)
+        if project_filter is None:
+            return []
         return self._issue_pages(
             TEAM_PROJECT_ISSUES_QUERY,
-            {"teamId": team_linear_id, "filter": _ISSUE_SYNC_ISSUE_FILTER},
+            {
+                "teamId": team_linear_id,
+                "filter": {"project": {"null": False, **project_filter}},
+            },
             "team",
         )
 
@@ -514,14 +553,9 @@ def _is_complexity_error(exc: LinearError) -> bool:
     return "complex" in str(exc).lower()
 
 
-# Linear project status names included in team refresh (issues + due-date history).
-ISSUE_SYNC_PROJECT_STATUS_NAMES = ["Planning", "In Progress"]
-_ISSUE_SYNC_PROJECT_FILTER: dict[str, Any] = {
-    "status": {"name": {"in": ISSUE_SYNC_PROJECT_STATUS_NAMES}}
-}
-_ISSUE_SYNC_ISSUE_FILTER: dict[str, Any] = {
-    "project": {
-        "null": False,
-        "status": {"name": {"in": ISSUE_SYNC_PROJECT_STATUS_NAMES}},
-    }
-}
+def project_status_filter(status_ids: Iterable[str]) -> dict[str, Any] | None:
+    """A ``ProjectFilter`` matching any of ``status_ids``; ``None`` when empty."""
+    ids = sorted({status_id for status_id in status_ids if status_id})
+    if not ids:
+        return None
+    return {"status": {"id": {"in": ids}}}

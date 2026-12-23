@@ -102,6 +102,37 @@ class AppSettingsIn(BaseModel):
     )
 
 
+class ProjectStatusOut(BaseModel):
+    id: str
+    name: str
+    type: str | None = None
+
+
+class ProjectStageOut(BaseModel):
+    key: str
+    label: str
+    passive: bool = False
+    # M1-M5 metric this stage feeds, when it feeds one.
+    metric: str | None = None
+    metric_label: str | None = None
+    waitlist: bool = False
+    status_id: str | None = None
+    status_name: str | None = None
+    # "saved" when chosen in Settings, "name" when matched by name.
+    matched_by: Literal["saved", "name"] | None = None
+
+
+class ProjectStageConfigOut(BaseModel):
+    stages: list[ProjectStageOut]
+    statuses: list[ProjectStatusOut]
+
+
+class ProjectStageConfigIn(BaseModel):
+    """Stage key -> Linear status id. ``null`` goes back to matching by name."""
+
+    stages: dict[str, str | None]
+
+
 class TeamOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -400,6 +431,39 @@ class ProjectDueDateChangeOut(BaseModel):
     from_activity: bool = True
 
 
+class FlowSegmentOut(BaseModel):
+    status_id: str | None = None
+    status_name: str | None = None
+    stage: str | None = None
+    started_at: datetime
+    ended_at: datetime
+    ongoing: bool = False
+
+
+class StageTimeOut(BaseModel):
+    stage: str
+    days: float
+    visits: int
+    ongoing: bool = False
+
+
+class ProjectFlowOut(BaseModel):
+    """Delivery-flow metrics; durations are calendar days."""
+
+    current_stage: str | None = None
+    current_status_name: str | None = None
+    current_since: datetime | None = None
+    uat_loops: int = 0
+    lead_started_at: datetime | None = None
+    lead_ended_at: datetime | None = None
+    lead_days: float | None = None
+    active_days: float | None = None
+    passive_days: float | None = None
+    lead_ongoing: bool = True
+    stages: list[StageTimeOut] = []
+    segments: list[FlowSegmentOut] = []
+
+
 class ProjectOut(BaseModel):
     id: int
     linear_id: str
@@ -421,9 +485,10 @@ class ProjectOut(BaseModel):
     cost: float
     currency: CurrencySymbol = "$"
     man_day_cost: int = 0
-    health: str | None = None
-    expected_done_points: float | None = None
-    working_days_left: float | None = None
+    status_id: str | None = None
+    stage: str | None = None
+    linear_created_at: datetime | None = None
+    flow: ProjectFlowOut | None = None
     due_date_history: list[ProjectDueDateChangeOut] = []
     issues: list[ProjectIssueOut] = []
 

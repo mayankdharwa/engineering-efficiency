@@ -297,6 +297,86 @@ export interface ProjectDueDateChangeOut {
   from_activity: boolean
 }
 
+/** Delivery-flow stage keys, in pipeline order, then the passive stages. */
+export type FlowStageKey =
+  | 'backlog'
+  | 'under_consideration'
+  | 'with_product_design'
+  | 'prd_drafted'
+  | 'prd_complete'
+  | 'scoped_for_sprint'
+  | 'engineering_planning'
+  | 'dev_in_progress'
+  | 'ready_for_qa'
+  | 'qa_in_progress'
+  | 'ready_for_uat'
+  | 'release_in_progress'
+  | 'completed'
+  | 'paused'
+  | 'intermittent'
+
+export interface FlowSegmentOut {
+  status_id: string | null
+  /** Status name when the project was in it (may be an old or renamed status). */
+  status_name: string | null
+  /** Null for statuses that are not part of the stage pipeline. */
+  stage: FlowStageKey | null
+  started_at: string
+  ended_at: string
+  ongoing: boolean
+}
+
+export interface StageTimeOut {
+  stage: FlowStageKey
+  /** Calendar days, summed across every visit. */
+  days: number
+  visits: number
+  ongoing: boolean
+}
+
+export interface ProjectFlowOut {
+  current_stage: FlowStageKey | null
+  current_status_name: string | null
+  current_since: string | null
+  uat_loops: number
+  lead_started_at: string | null
+  lead_ended_at: string | null
+  lead_days: number | null
+  active_days: number | null
+  passive_days: number | null
+  lead_ongoing: boolean
+  stages: StageTimeOut[]
+  segments: FlowSegmentOut[]
+}
+
+export interface ProjectStatusOut {
+  id: string
+  name: string
+  type: string | null
+}
+
+export interface ProjectStageOut {
+  key: FlowStageKey
+  label: string
+  passive: boolean
+  metric: string | null
+  metric_label: string | null
+  waitlist: boolean
+  status_id: string | null
+  status_name: string | null
+  matched_by: 'saved' | 'name' | null
+}
+
+export interface ProjectStageConfigOut {
+  stages: ProjectStageOut[]
+  statuses: ProjectStatusOut[]
+}
+
+export interface ProjectStageConfigIn {
+  /** Stage key -> Linear status id; null goes back to matching by name. */
+  stages: Partial<Record<FlowStageKey, string | null>>
+}
+
 export interface ProjectOut {
   id: number
   linear_id: string
@@ -318,9 +398,11 @@ export interface ProjectOut {
   cost: number
   currency: string
   man_day_cost: number
-  health: 'on_track' | 'lagging' | 'ahead' | null
-  expected_done_points: number | null
-  working_days_left: number | null
+  status_id: string | null
+  /** Pipeline stage of the current status; null when it is not one. */
+  stage: FlowStageKey | null
+  linear_created_at: string | null
+  flow: ProjectFlowOut | null
   due_date_history: ProjectDueDateChangeOut[]
   issues: ProjectIssueOut[]
 }

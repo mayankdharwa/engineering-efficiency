@@ -16,6 +16,8 @@ import type {
   LinearConfigOut,
   ProjectOut,
   ProjectRefreshResult,
+  ProjectStageConfigIn,
+  ProjectStageConfigOut,
   RefreshResult,
   TeamCostOut,
   TeamAnalyticsOut,
@@ -121,6 +123,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getProjectStages: () => request<ProjectStageConfigOut>('/settings/project-stages'),
+  updateProjectStages: (payload: ProjectStageConfigIn) =>
+    request<ProjectStageConfigOut>('/settings/project-stages', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   listTeams: () => request<TeamOut[]>('/teams'),
   importTeams: () => request<TeamOut[]>('/teams/import', { method: 'POST' }),
   refreshTeam: (teamId: number) =>

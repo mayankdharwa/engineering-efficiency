@@ -259,3 +259,71 @@ def _collect(value: Any, found: list[TargetDateChange], *, depth: int) -> None:
             continue
         if key in _CONTAINER_KEYS:
             _collect(item, found, depth=depth + 1)
+
+
+@dataclass(frozen=True)
+class StatusRef:
+    """A project status as an activity event recorded it."""
+
+    id: str | None
+    name: str | None
+    type: str | None
+
+
+@dataclass(frozen=True)
+class StatusChange:
+    """One project status change found in a Linear activity payload."""
+
+    changed_at: datetime
+    from_status: StatusRef | None
+    to_status: StatusRef | None
+
+
+def status_changes(entries: Any) -> list[StatusChange]:
+    """Return the status changes in one history payload, oldest first.
+
+    Linear records them as ``{"type": "status", "at": <ms>, "fromStatus":
+    {id, name, type}, "toStatus": {...}}``. Events without a time, or whose
+    from and to statuses are both missing, are skipped.
+    """
+    found: list[StatusChange] = []
+    _collect_status(_unwrap_json(entries), found, depth=0)
+    found.sort(key=lambda change: change.changed_at)
+    return found
+
+
+def _status_ref(value: Any) -> StatusRef | None:
+    if not isinstance(value, dict):
+        return None
+    status_id = value.get("id")
+    name = value.get("name")
+    status_type = value.get("type")
+    ref = StatusRef(
+        id=status_id if isinstance(status_id, str) and status_id else None,
+        name=name.strip() if isinstance(name, str) and name.strip() else None,
+        type=status_type if isinstance(status_type, str) and status_type else None,
+    )
+    if ref.id is None and ref.name is None:
+        return None
+    return ref
+
+
+def _collect_status(value: Any, found: list[StatusChange], *, depth: int) -> None:
+    if depth > 8 or value is None:
+        return
+    if isinstance(value, list):
+        for item in value:
+            _collect_status(item, found, depth=depth + 1)
+        return
+    if not isinstance(value, dict):
+        return
+    if value.get("type") == "status":
+        from_status = _status_ref(value.get("fromStatus"))
+        to_status = _status_ref(value.get("toStatus"))
+        changed_at = _event_time(value)
+        if changed_at is not None and (from_status or to_status):
+            found.append(StatusChange(changed_at, from_status, to_status))
+        return
+    for key, item in value.items():
+        if key in _CONTAINER_KEYS:
+            _collect_status(item, found, depth=depth + 1)

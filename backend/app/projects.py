@@ -11,10 +11,6 @@ team-level calculations skip them. Empty projects still appear with zero totals.
 A completion window drops projects finished before that many calendar months
 and does not load their issues or due-date history. Projects with no
 completion time stay in every window.
-
-Schedule health compares remaining points to leftover Mon–Fri days before the
-target date, at ``POINTS_PER_DAY``. Remaining days use the app timezone and
-end-of-day cutoff. A one-day buffer keeps the project On Track.
 """
 
 from __future__ import annotations
@@ -22,26 +18,28 @@ from __future__ import annotations
 import calendar
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from .app_settings import get_app_settings
 from .costs import get_team_cost
-from .metrics import POINTS_PER_DAY, remaining_weekdays
-from .models import Project, ProjectDueDateChange, ProjectIssue, Team, utcnow
+from .metrics import POINTS_PER_DAY
+from .models import (
+    Project,
+    ProjectDueDateChange,
+    ProjectIssue,
+    ProjectStatusChange,
+    Team,
+    utcnow,
+)
+from .project_flow import ProjectFlow, compute_project_flow
 from .project_history import (
     DueDatePoint,
     build_due_date_trajectory,
     calendar_date,
     target_date_changes,
 )
-
-HEALTH_ON_TRACK = "on_track"
-HEALTH_LAGGING = "lagging"
-HEALTH_AHEAD = "ahead"
-HEALTH_BUFFER_DAYS = 1.0
+from .project_stages import resolve_stage_map
 
 
 @dataclass
@@ -79,9 +77,11 @@ class ProjectCostView:
     cost: float
     currency: str
     man_day_cost: int
-    health: str | None
-    expected_done_points: float | None
-    working_days_left: float | None
+    status_id: str | None = None
+    #: Pipeline stage key for the current status, or None when it is not one.
+    stage: str | None = None
+    linear_created_at: datetime | None = None
+    flow: ProjectFlow | None = None
     due_date_history: list[DueDatePoint] = field(default_factory=list)
     issues: list[ProjectIssueView] = field(default_factory=list)
 
@@ -114,53 +114,6 @@ def parse_project_date(value: str | None) -> date | None:
         return date.fromisoformat(text[:10])
     except ValueError:
         return None
-
-
-def classify_project_health(
-    remaining_points: float,
-    remaining_days: float,
-    *,
-    points_per_day: float = POINTS_PER_DAY,
-    buffer_days: float = HEALTH_BUFFER_DAYS,
-) -> str:
-    """Compare remaining work to remaining weekdays, with a one-day buffer."""
-    days_needed = remaining_points / points_per_day if points_per_day > 0 else float("inf")
-    slack = remaining_days - days_needed
-    if slack > buffer_days:
-        return HEALTH_AHEAD
-    if slack < -buffer_days:
-        return HEALTH_LAGGING
-    return HEALTH_ON_TRACK
-
-
-def project_schedule_health(
-    *,
-    points: float,
-    done_points: float,
-    target_date: str | None,
-    now: datetime,
-    tz: ZoneInfo,
-    cutoff_hour: int,
-) -> tuple[str | None, float | None, float | None]:
-    """Return ``(health, expected_done_points, working_days_left)``.
-
-    Expected done points are ``total − remaining_weekdays × POINTS_PER_DAY``:
-    the points that should already be finished if the leftover weekdays are
-    spent at one person-day of velocity. Remaining weekdays follow the app
-    timezone and cutoff. Health is On Track when actual remaining work is
-    within one working day of that leftover capacity.
-    """
-    parsed_target = parse_project_date(target_date)
-    if parsed_target is None:
-        return None, None, None
-    remaining_days = remaining_weekdays(parsed_target, now, tz, cutoff_hour)
-    remaining_points = max(0.0, points - done_points)
-    expected_done = points - remaining_days * POINTS_PER_DAY
-    return (
-        classify_project_health(remaining_points, remaining_days),
-        expected_done,
-        remaining_days,
-    )
 
 
 def _issue_view(issue: ProjectIssue) -> ProjectIssueView:
@@ -232,7 +185,6 @@ def compute_team_project_costs(
         return []
 
     cost = get_team_cost(db, team.id)
-    settings = get_app_settings(db)
     project_ids = [project.id for project in projects]
     issues_by_project: dict[int, list[ProjectIssue]] = {}
     for issue in db.scalars(
@@ -249,6 +201,13 @@ def compute_team_project_costs(
     changes_by_project = {
         project_id: _activity_changes(rows) for project_id, rows in stored_changes.items()
     }
+    stages = resolve_stage_map(db)
+    tracked_status_ids = stages.tracked_status_ids()
+    status_changes: dict[int, list[ProjectStatusChange]] = {}
+    for status_change in db.scalars(
+        select(ProjectStatusChange).where(ProjectStatusChange.project_id.in_(project_ids))
+    ).all():
+        status_changes.setdefault(status_change.project_id, []).append(status_change)
 
     views: list[ProjectCostView] = []
     for project in projects:
@@ -266,14 +225,17 @@ def compute_team_project_costs(
                 done_points += estimate
             if issue.estimate is None:
                 unestimated += 1
-        health, expected_done_points, working_days_left = project_schedule_health(
-            points=points,
-            done_points=done_points,
-            target_date=project.target_date,
-            now=now,
-            tz=settings.zone,
-            cutoff_hour=settings.day_cutoff_hour,
-        )
+        flow = None
+        if project.history_synced_at is not None and project.status_id in tracked_status_ids:
+            flow = compute_project_flow(
+                status_changes.get(project.id, []),
+                status_id=project.status_id,
+                status_name=project.status_name,
+                created_at=project.linear_created_at,
+                completed_at=project.completed_at,
+                now=now,
+                stages=stages,
+            )
         views.append(
             ProjectCostView(
                 id=project.id,
@@ -296,9 +258,10 @@ def compute_team_project_costs(
                 cost=points / POINTS_PER_DAY * cost.man_day_cost,
                 currency=cost.currency,
                 man_day_cost=cost.man_day_cost,
-                health=health,
-                expected_done_points=expected_done_points,
-                working_days_left=working_days_left,
+                status_id=project.status_id,
+                stage=stages.stage_of(project.status_id),
+                linear_created_at=project.linear_created_at,
+                flow=flow,
                 due_date_history=build_due_date_trajectory(
                     changes_by_project.get(project.id, []),
                     target_date=project.target_date,

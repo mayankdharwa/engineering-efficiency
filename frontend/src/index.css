@@ -72,11 +72,23 @@
     --chart-3: oklch(0.681 0.162 75.834);
     --chart-4: oklch(0.554 0.135 66.442);
     --chart-5: oklch(0.476 0.114 61.907);
-    --trajectory-plan: color-mix(in oklch, var(--color-emerald-600) 45%, var(--muted-foreground));
-    --trajectory-shift: var(--color-amber-600);
-    --trajectory-complete: var(--color-emerald-600);
-    --trajectory-today: var(--color-rose-500);
-    --trajectory-earlier: var(--foreground);
+    /*
+     * Delivery-flow roles, drawn from the app's own tones: engineering is the
+     * primary bar colour, waiting the warning amber, product the "Ahead" sky.
+     * Passive is a solid gray line; other (an old status) a pale one.
+     * The three hues pass the palette checks on the card surface (all pairs).
+     * Today, the completed check and a pulled-in due date keep the tones the
+     * due-date chart used.
+     */
+    --flow-product: var(--color-sky-600);
+    --flow-waitlist: #e8950c;
+    --flow-engineering: var(--primary);
+    --flow-passive: color-mix(in oklch, var(--muted-foreground) 75%, transparent);
+    --flow-other: color-mix(in oklch, var(--muted-foreground) 40%, transparent);
+    --flow-outline: color-mix(in oklch, var(--muted-foreground) 78%, transparent);
+    --flow-today: var(--color-rose-500);
+    --flow-complete: var(--color-emerald-600);
+    --flow-pullin: var(--foreground);
     --radius: 0.625rem;
     --sidebar: oklch(0.987 0.002 197.1);
     --sidebar-foreground: oklch(0.148 0.004 228.8);
@@ -112,11 +124,15 @@
     --chart-3: oklch(0.681 0.162 75.834);
     --chart-4: oklch(0.554 0.135 66.442);
     --chart-5: oklch(0.476 0.114 61.907);
-    --trajectory-plan: color-mix(in oklch, var(--color-emerald-400) 45%, var(--muted-foreground));
-    --trajectory-shift: var(--color-amber-400);
-    --trajectory-complete: var(--color-emerald-400);
-    --trajectory-today: var(--color-rose-400);
-    --trajectory-earlier: var(--foreground);
+    --flow-product: var(--color-sky-500);
+    --flow-waitlist: #d68a08;
+    --flow-engineering: #d2380f;
+    --flow-passive: color-mix(in oklch, var(--muted-foreground) 75%, transparent);
+    --flow-other: color-mix(in oklch, var(--muted-foreground) 40%, transparent);
+    --flow-outline: color-mix(in oklch, var(--muted-foreground) 78%, transparent);
+    --flow-today: var(--color-rose-400);
+    --flow-complete: var(--color-emerald-400);
+    --flow-pullin: var(--foreground);
     --sidebar: oklch(0.218 0.008 223.9);
     --sidebar-foreground: oklch(0.987 0.002 197.1);
     --sidebar-primary: oklch(0.705 0.213 47.604);

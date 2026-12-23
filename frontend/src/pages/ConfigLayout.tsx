@@ -8,6 +8,7 @@ const SECTIONS = [
   { to: '/config/linear', label: 'Linear Setup' },
   { to: '/config/time', label: 'Time Configuration' },
   { to: '/config/cycle', label: 'Cycle Configuration' },
+  { to: '/config/stages', label: 'Project Stages' },
   { to: '/config/groups', label: 'Groups' },
   { to: '/config/team', label: 'Team Configuration' },
   { to: '/config/data', label: 'Import / Export' },

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from .app_settings import get_app_settings
 from .cycles import CycleMemberKey, format_cycle_label
 from .datetime_util import parse_iso_datetime
-from .linear_client import ISSUE_SYNC_PROJECT_STATUS_NAMES, LinearClient
+from .linear_client import LinearClient
 from .models import (
     Cycle,
     CycleMembership,
@@ -22,6 +22,7 @@ from .models import (
     Project,
     ProjectDueDateChange,
     ProjectIssue,
+    ProjectStatusChange,
     SyncKind,
     SyncRun,
     SyncStatus,
@@ -29,7 +30,8 @@ from .models import (
     TeamMember,
     utcnow,
 )
-from .project_history import target_date_changes
+from .project_history import status_changes, target_date_changes
+from .project_stages import StageMap, resolve_stage_map, upsert_project_statuses
 
 
 @dataclass
@@ -536,6 +538,10 @@ def _apply_project_fields(
     row.name = remote.get("name") or "Untitled project"
     row.state = _stored_state(remote)
     row.status_name = _status_name(remote)
+    row.status_id = _status_id(remote)
+    created_at = parse_dt(remote.get("createdAt"))
+    if created_at is not None:
+        row.linear_created_at = created_at
     row.start_date = remote.get("startDate")
     row.target_date = remote.get("targetDate")
     row.completed_at = parse_dt(remote.get("completedAt"))
@@ -547,14 +553,6 @@ def _apply_project_fields(
 
 def _is_archived(remote: dict[str, Any]) -> bool:
     return bool(remote.get("archivedAt"))
-
-
-# Status names whose issues and activity a team refresh downloads.
-_ISSUE_SYNC_STATUS_NAMES = frozenset(
-    name.casefold() for name in ISSUE_SYNC_PROJECT_STATUS_NAMES
-)
-# Deprecated ``state`` field: ``started`` means In Progress when status is absent.
-_ISSUE_SYNC_STATE_TYPES = frozenset({"started"})
 
 
 def _status_name(remote: dict[str, Any]) -> str | None:
@@ -585,20 +583,49 @@ def _stored_state(remote: dict[str, Any]) -> str | None:
     return _status_name(remote)
 
 
-def _syncs_project_work(remote: dict[str, Any]) -> bool:
-    """Whether this refresh should download the project's issues and activity.
+def _status_id(remote: dict[str, Any]) -> str | None:
+    status = remote.get("status")
+    if not isinstance(status, dict):
+        return None
+    status_id = status.get("id")
+    return status_id if isinstance(status_id, str) and status_id else None
 
-    Matches ``ISSUE_SYNC_PROJECT_STATUS_NAMES`` by status name. Payloads that
-    only include the deprecated state field treat ``started`` as In Progress.
+
+def _refresh_stage_map(db: Session, client: LinearClient) -> StageMap:
+    """Store Linear's current project statuses, then resolve the stage map."""
+    fetch = getattr(client, "project_statuses", None)
+    if fetch is not None:
+        remote = fetch() or []
+        if remote:
+            upsert_project_statuses(db, remote)
+            db.flush()
+    return resolve_stage_map(db)
+
+
+def _project_sync_mode(
+    remote: dict[str, Any], stored: Project | None, stages: StageMap
+) -> str:
+    """How a team refresh treats one project: ``open``, ``final`` or ``skip``.
+
+    ``open``: PRD Drafted or later, Paused or Intermittent. Issues and
+    activity are refreshed every time.
+    ``final``: Completed but not yet downloaded since it was completed.
+    Refreshed once, then left alone (``skip``) until it is reopened.
+    ``skip``: every other status keeps what is already stored.
     """
-    name = _status_name(remote)
-    if name is not None:
-        return name.casefold() in _ISSUE_SYNC_STATUS_NAMES
-    state = remote.get("state")
-    if not isinstance(state, str):
-        return False
-    key = state.strip().casefold()
-    return key in _ISSUE_SYNC_STATUS_NAMES or key in _ISSUE_SYNC_STATE_TYPES
+    status_id = _status_id(remote)
+    if status_id is None:
+        return "skip"
+    if status_id in stages.open_tracked_status_ids():
+        return "open"
+    if status_id == stages.status_of("completed"):
+        frozen = (
+            stored is not None
+            and stored.status_id == status_id
+            and stored.history_synced_at is not None
+        )
+        return "skip" if frozen else "final"
+    return "skip"
 
 
 def _ensure_project(
@@ -658,16 +685,19 @@ def _history_nodes(
     return nodes
 
 
-def _replace_due_date_history(
+def _replace_activity(
     db: Session,
     client: LinearClient,
     team: Team,
     project: Project,
     remote: dict[str, Any],
 ) -> None:
-    """Replace one project's stored due-date changes with the activity log."""
+    """Replace one project's stored due-date and status changes."""
     db.execute(
         delete(ProjectDueDateChange).where(ProjectDueDateChange.project_id == project.id)
+    )
+    db.execute(
+        delete(ProjectStatusChange).where(ProjectStatusChange.project_id == project.id)
     )
     for node in _history_nodes(client, project.linear_id, remote.get("history")):
         fallback_at = parse_dt(node.get("createdAt")) or parse_dt(node.get("updatedAt"))
@@ -675,6 +705,25 @@ def _replace_due_date_history(
         if not history_id:
             continue
         entries = node.get("entries")
+        for index, status in enumerate(status_changes(entries)):
+            db.add(
+                ProjectStatusChange(
+                    team_id=team.id,
+                    project_id=project.id,
+                    linear_id=f"{history_id}:{index}",
+                    changed_at=status.changed_at,
+                    from_status_id=status.from_status.id if status.from_status else None,
+                    from_status_name=(
+                        status.from_status.name if status.from_status else None
+                    ),
+                    from_status_type=(
+                        status.from_status.type if status.from_status else None
+                    ),
+                    to_status_id=status.to_status.id if status.to_status else None,
+                    to_status_name=status.to_status.name if status.to_status else None,
+                    to_status_type=status.to_status.type if status.to_status else None,
+                )
+            )
         changes = target_date_changes(entries)
         if fallback_at is None and all(change.changed_at is None for change in changes):
             continue
@@ -694,6 +743,7 @@ def _replace_due_date_history(
                     raw=entries if isinstance(entries, dict) else {"entries": entries},
                 )
             )
+    project.history_synced_at = utcnow()
 
 
 def _remote_project_issues(
@@ -701,6 +751,7 @@ def _remote_project_issues(
     team: Team,
     remote_projects: list[dict[str, Any]],
     skip_ids: set[str],
+    open_status_ids: Iterable[str],
 ) -> list[dict[str, Any]]:
     """Issues on this team's projects, including ones owned by other teams.
 
@@ -711,7 +762,7 @@ def _remote_project_issues(
     """
     issues = [
         issue
-        for issue in client.team_project_issues(team.linear_id)
+        for issue in client.team_project_issues(team.linear_id, open_status_ids)
         if (issue.get("project") or {}).get("id") not in skip_ids
     ]
     seen = {issue.get("id") for issue in issues if issue.get("id")}
@@ -765,18 +816,22 @@ def sync_team_projects(db: Session, client: LinearClient, team: Team) -> Project
     membership, including work that spans cycles and issues owned by other
     teams on the same project.
 
-    Issues and due-date activity are downloaded only for Linear statuses
-    Planning and In Progress. Every other non-archived project stays in the
-    list and keeps the issues and activity it already has. Sync one project
-    to refresh any other status.
+    Issues and activity (status and due-date changes) are downloaded for
+    projects at PRD Drafted or a later stage, Paused or Intermittent Progress.
+    A Completed project is downloaded once after it completes and then left
+    alone. Every other non-archived project stays in the list and keeps the
+    issues and activity it already has. Sync one project to refresh any other
+    status.
     """
+    stages = _refresh_stage_map(db, client)
+    open_status_ids = stages.open_tracked_status_ids()
     existing = {
         row.linear_id: row
         for row in db.scalars(select(Project).where(Project.team_id == team.id)).all()
     }
     open_projects = {
         remote["id"]: remote
-        for remote in client.team_projects(team.linear_id)
+        for remote in client.team_projects(team.linear_id, open_status_ids)
         if remote.get("id")
     }
     remote_projects = list(client.team_project_summaries(team.linear_id))
@@ -791,12 +846,15 @@ def sync_team_projects(db: Session, client: LinearClient, team: Team) -> Project
         if _is_archived(remote) or not remote.get("id"):
             continue
         linear_id = remote["id"]
-        if _syncs_project_work(remote):
-            full_ids.add(linear_id)
-        else:
+        mode = _project_sync_mode(remote, existing.get(linear_id), stages)
+        if mode == "skip":
             skip_ids.add(linear_id)
+        else:
+            full_ids.add(linear_id)
 
-    remote_issues = _remote_project_issues(client, team, remote_projects, skip_ids)
+    remote_issues = _remote_project_issues(
+        client, team, remote_projects, skip_ids, open_status_ids
+    )
     issues = [remote for remote in remote_issues if not remote.get("parent")]
 
     now = utcnow()
@@ -859,7 +917,7 @@ def sync_team_projects(db: Session, client: LinearClient, team: Team) -> Project
         _attach_history(client, remote)
         if "history" not in remote:
             continue
-        _replace_due_date_history(db, client, team, project_row, remote)
+        _replace_activity(db, client, team, project_row, remote)
 
     for linear_id, row in list(existing.items()):
         if linear_id not in seen_ids:
@@ -900,7 +958,7 @@ def sync_project(
         db.add(_build_project_issue(team, project, issue))
     _attach_history(client, remote)
     if "history" in remote:
-        _replace_due_date_history(db, client, team, project, remote)
+        _replace_activity(db, client, team, project, remote)
     db.commit()
     return ProjectSyncSummary(projects_synced=1, issues_synced=len(issues))
 

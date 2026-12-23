@@ -142,6 +142,14 @@ export function calendarDaysLate(
   return Math.round((todayUtc - dueUtc) / MS_PER_DAY)
 }
 
+/**
+ * An instant moved onto the "local wall clock read as UTC" axis, so it lines
+ * up with calendar days placed by `isoDateToUtcMs` (local midnight = UTC midnight).
+ */
+export function wallClockMs(instant: number, timeZone: string): number {
+  return instant + offsetMs(new Date(instant), timeZone)
+}
+
 /** Convert a `YYYY-MM-DD` value (local midnight in `timeZone`) to a UTC ISO string. */
 export function zonedDateToUtcIso(value: string, timeZone: string): string | null {
   if (!value) return null

@@ -1,7 +1,6 @@
 import { createColumnHelper, type SortingState } from '@tanstack/react-table'
 import { CheckIcon, EllipsisVerticalIcon, TriangleAlertIcon } from 'lucide-react'
 import { useMemo } from 'react'
-import { Badge } from '@/components/ui/badge'
 import { buttonVariants } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -16,7 +15,6 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { useTimezone } from '../hooks/useAppSettings'
-import { DEFAULT_POINTS_PER_DAY } from '../lib/capacity'
 import {
   dayUnit,
   formatCalendarDate,
@@ -24,29 +22,38 @@ import {
   formatPercent,
   formatPoints,
 } from '../lib/format'
-import { calendarDaysLate, calendarDaysUntil, parseIsoDate, weekdaysUntil } from '../lib/timezone'
-import { badgeVariantForState } from '../lib/issueState'
 import {
-  formatProjectHealth,
-  projectHealthClassName,
-  projectHealthSortRank,
-} from '../lib/projectHealth'
+  calendarDaysLate,
+  calendarDaysUntil,
+  isoDateInTimeZone,
+  parseIsoDate,
+  weekdaysUntil,
+} from '../lib/timezone'
 import {
-  EXCLUDED_PROJECT_STATE,
-  formatProjectStatus,
+  isDueDateExpected,
+  isProductStage,
+  isProjectClosed,
+  projectDoneAt,
+  projectEngineeringStart,
+  projectProductStart,
+  projectQaStart,
+  projectStageSortValue,
   isProjectCompleted,
-  projectStateKey,
 } from '../lib/projectState'
+import { ProjectStageBadge } from './ProjectStageBadge'
 import { appTableFeatures } from '../lib/table'
 import type { ProjectOut } from '../types'
 import { DataTable, type AppColumnDef } from './DataTable'
+
+/** Near-due chips: amber for today, sky for the next few working days. */
+const DUE_TODAY_TONE = 'bg-amber-500/10 text-amber-800 dark:text-amber-400'
+const DUE_SOON_TONE = 'bg-sky-500/10 text-sky-700 dark:text-sky-400'
 
 const helper = createColumnHelper<typeof appTableFeatures, ProjectOut>()
 const DEFAULT_SORTING: SortingState = [{ id: 'due_date', desc: false }]
 const DONE_PERCENT_DIGITS = 1
 const COMPLETE_TONE = 'text-emerald-600 dark:text-emerald-400'
 const ALERT_TONE = 'text-amber-500 dark:text-amber-400'
-const MISSING_START_TONE = 'text-red-600 dark:text-red-400'
 function doneRatio(done: number, total: number): number | null {
   if (total <= 0) return null
   return done / total
@@ -58,25 +65,24 @@ function isPointsComplete(done: number, total: number): boolean {
   return Number((ratio * 100).toFixed(DONE_PERCENT_DIGITS)) === 100
 }
 
-function isStartedState(state: string | null): boolean {
-  return projectStateKey(state) === 'started'
-}
-
-/** In progress and planned projects are expected to have a start date. */
-function expectsStartDate(state: string | null): boolean {
-  const key = projectStateKey(state)
-  return key === 'started' || key === 'planned'
-}
-
 function calendarSortValue(value: string | null): number {
   const parsed = parseIsoDate(value)
   if (!parsed) return Number.POSITIVE_INFINITY
   return Date.UTC(parsed.year, parsed.month - 1, parsed.day)
 }
 
+/**
+ * Product-stage and closed projects sort last; among the rest, a missing-but-expected
+ * due date sorts first and any other missing one last.
+ */
 function dueDateSortValue(project: ProjectOut): number {
-  if (!isStartedState(project.state)) return Number.POSITIVE_INFINITY
-  if (!project.target_date) return Number.NEGATIVE_INFINITY
+  // Closed projects' due dates are history: keep them after every open deadline.
+  if (isProjectClosed(project) || isProductStage(project)) return Number.POSITIVE_INFINITY
+  if (!project.target_date) {
+    return isDueDateExpected(project) && !isProjectClosed(project)
+      ? Number.NEGATIVE_INFINITY
+      : Number.POSITIVE_INFINITY
+  }
   return calendarSortValue(project.target_date)
 }
 
@@ -99,13 +105,16 @@ function ProjectDoneCell({
   if (isPointsComplete(done, total)) {
     if (isProjectCompleted(state)) {
       return (
-        <span className={`inline-flex justify-center ${COMPLETE_TONE}`}>
-          <CheckIcon className="size-4" aria-label="Complete" />
+        <span className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
+          <CheckIcon className={`size-4 ${COMPLETE_TONE}`} aria-label="Complete" />
+          <span className="text-muted-foreground tabular-nums">
+            ({formatPoints(done)}/{formatPoints(total)})
+          </span>
         </span>
       )
     }
     return (
-      <span className="inline-flex items-center justify-center gap-1">
+      <span className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
         <Tooltip>
           <TooltipTrigger delay={200} className={`inline-flex ${ALERT_TONE}`}>
             <TriangleAlertIcon className="size-4" aria-label="Done but not completed" />
@@ -130,7 +139,7 @@ function ProjectDoneCell({
         : 'text-amber-600 dark:text-amber-400'
   const weight = displayed !== null ? 'font-bold' : 'font-normal'
   return (
-    <span className="tabular-nums">
+    <span className="whitespace-nowrap tabular-nums">
       <span className={`${weight} ${tone}`}>{percent}</span>{' '}
       <span className="text-muted-foreground">
         ({formatPoints(done)}/{formatPoints(total)})
@@ -139,30 +148,31 @@ function ProjectDoneCell({
   )
 }
 
-function ProjectDueDateCell({
-  targetDate,
-  state,
-}: {
-  targetDate: string | null
-  state: string | null
-}) {
+function ProjectDueDateCell({ project }: { project: ProjectOut }) {
   const timezone = useTimezone()
-  if (!isStartedState(state)) {
-    return <span className="text-muted-foreground">—</span>
+  const targetDate = project.target_date
+  if (isProjectClosed(project)) {
+    return targetDate ? (
+      <span className="tabular-nums text-muted-foreground">{formatCalendarDate(targetDate)}</span>
+    ) : (
+      <span className="text-muted-foreground">—</span>
+    )
   }
+  if (isProductStage(project)) return <span className="text-muted-foreground">—</span>
   if (!targetDate) {
+    if (!isDueDateExpected(project)) return <span className="text-muted-foreground">—</span>
     return (
       <Tooltip>
         <TooltipTrigger delay={200} className={`inline-flex justify-center ${ALERT_TONE}`}>
           <TriangleAlertIcon className="size-4" aria-label="Due date is missing" />
         </TooltipTrigger>
-        <TooltipContent>Due date is missing</TooltipContent>
+        <TooltipContent>Due date is missing; it is expected from Dev In Progress on</TooltipContent>
       </Tooltip>
     )
   }
   const formattedDate = formatCalendarDate(targetDate)
   const chipClass =
-    'inline-flex h-5 cursor-default items-center rounded-4xl px-2 text-xs font-medium'
+    'inline-flex h-5 cursor-default items-center whitespace-nowrap rounded-4xl px-2 text-xs font-medium'
   const daysLate = calendarDaysLate(targetDate, timezone)
   if (daysLate !== null) {
     return (
@@ -184,7 +194,7 @@ function ProjectDueDateCell({
         <Tooltip>
           <TooltipTrigger
             delay={200}
-            className={`${chipClass} ${projectHealthClassName('lagging')}`}
+            className={`${chipClass} ${DUE_TODAY_TONE}`}
           >
             Today
           </TooltipTrigger>
@@ -202,7 +212,7 @@ function ProjectDueDateCell({
         <Tooltip>
           <TooltipTrigger
             delay={200}
-            className={`${chipClass} ${projectHealthClassName('ahead')}`}
+            className={`${chipClass} ${DUE_SOON_TONE}`}
           >
             {label}
           </TooltipTrigger>
@@ -215,7 +225,7 @@ function ProjectDueDateCell({
         <Tooltip>
           <TooltipTrigger
             delay={200}
-            className={`${chipClass} ${projectHealthClassName('ahead')}`}
+            className={`${chipClass} ${DUE_SOON_TONE}`}
           >
             {formatCalendarWeekday(targetDate)}
           </TooltipTrigger>
@@ -233,53 +243,6 @@ function ProjectDueDateCell({
     )
   }
   return <span className="tabular-nums text-muted-foreground">{formattedDate}</span>
-}
-
-function ProjectHealthCell({
-  health,
-  expectedDonePoints,
-  points,
-  workingDaysLeft,
-  state,
-}: {
-  health: ProjectOut['health']
-  expectedDonePoints: number | null
-  points: number
-  workingDaysLeft: number | null
-  state: string | null
-}) {
-  if (isProjectCompleted(state)) {
-    return <span className="text-muted-foreground">—</span>
-  }
-  if (!health) {
-    return (
-      <Tooltip>
-        <TooltipTrigger delay={200} className="cursor-default text-muted-foreground">
-          —
-        </TooltipTrigger>
-        <TooltipContent>No target date</TooltipContent>
-      </Tooltip>
-    )
-  }
-  const label = formatProjectHealth(health)
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        delay={200}
-        className={`inline-flex h-5 cursor-default items-center rounded-4xl px-2 text-xs font-medium ${projectHealthClassName(health)}`}
-      >
-        {label}
-      </TooltipTrigger>
-      <TooltipContent>
-        <span className="block">Expected Points to be Done</span>
-        <span className="block font-medium tabular-nums">{formatPoints(expectedDonePoints)}</span>
-        <span className="mt-0.5 block text-background/70">
-          {formatPoints(points)} − {formatPoints(workingDaysLeft)} days ×{' '}
-          {formatPoints(DEFAULT_POINTS_PER_DAY)}
-        </span>
-      </TooltipContent>
-    </Tooltip>
-  )
 }
 
 function ProjectRowMenu({
@@ -317,14 +280,37 @@ function ProjectRowMenu({
   )
 }
 
+/** A local calendar day from a timestamp, or a dash; missing days sort last either way. */
+function dateColumn(
+  id: string,
+  header: string,
+  at: (project: ProjectOut) => string | null,
+  timeZone: string,
+): AppColumnDef<ProjectOut> {
+  const day = (project: ProjectOut) => isoDateInTimeZone(at(project), timeZone)
+  return helper.accessor((row) => day(row) || undefined, {
+    id,
+    header,
+    meta: { className: 'w-24' },
+    sortUndefined: 'last',
+    cell: (ctx) => {
+      const value = day(ctx.row.original)
+      if (!value) return <span className="text-muted-foreground">—</span>
+      return <span className="tabular-nums text-muted-foreground">{formatCalendarDate(value)}</span>
+    },
+  }) as AppColumnDef<ProjectOut>
+}
+
 function createColumns(
   onToggleExcluded: (project: ProjectOut) => void,
   onSyncProject: ((project: ProjectOut) => void) | undefined,
+  timeZone: string,
 ): AppColumnDef<ProjectOut>[] {
   return [
     helper.accessor('name', {
       header: 'Project',
-      meta: { className: 'w-1/3 max-w-1/3 overflow-hidden' },
+      // About a third of the table; long names truncate. The date columns share what is left.
+      meta: { className: 'w-[30%] overflow-hidden' },
       cell: (ctx) => {
         const project = ctx.row.original
         return (
@@ -343,75 +329,31 @@ function createColumns(
         )
       },
     }),
-    helper.accessor('state', {
-      header: 'State',
-      cell: (ctx) => {
-        const project = ctx.row.original
-        const value = project.excluded ? EXCLUDED_PROJECT_STATE : ctx.getValue()
-        if (!value) {
-          return (
-            <span className="text-muted-foreground">
-              {formatProjectStatus(value, project.status_name)}
-            </span>
-          )
-        }
-        return (
-          <Badge variant={badgeVariantForState(value)}>
-            {formatProjectStatus(value, project.status_name)}
-          </Badge>
-        )
-      },
-    }),
-    helper.accessor((row) => calendarSortValue(row.start_date), {
-      id: 'start_date',
-      header: 'Start Date',
-      cell: (ctx) => {
-        const project = ctx.row.original
-        const startDate = project.start_date
-        if (!startDate) {
-          if (!expectsStartDate(project.state)) {
-            return <span className="text-muted-foreground">—</span>
-          }
-          return (
-            <Tooltip>
-              <TooltipTrigger
-                delay={200}
-                className={`inline-flex justify-center ${MISSING_START_TONE}`}
-              >
-                <TriangleAlertIcon className="size-4" aria-label="Start date is missing" />
-              </TooltipTrigger>
-              <TooltipContent>Start date is missing</TooltipContent>
-            </Tooltip>
-          )
-        }
-        return (
-          <span className="tabular-nums text-muted-foreground">
-            {formatCalendarDate(startDate)}
-          </span>
-        )
-      },
+    helper.accessor((row) => projectStageSortValue(row), {
+      id: 'stage',
+      header: 'Stage',
+      // Wide enough for every stage chip; a longer retired status name is truncated.
+      meta: { className: 'w-48' },
+      // Numeric columns sort descending first by default; start at the beginning of the pipeline.
+      sortDescFirst: false,
+      cell: (ctx) => <ProjectStageBadge project={ctx.row.original} />,
     }),
     helper.accessor((row) => dueDateSortValue(row), {
       id: 'due_date',
       header: 'Due Date',
+      meta: { className: 'w-32' },
       cell: (ctx) => (
-        <ProjectDueDateCell
-          targetDate={ctx.row.original.target_date}
-          state={ctx.row.original.state}
-        />
+        <ProjectDueDateCell project={ctx.row.original} />
       ),
     }),
-    helper.accessor('unestimated_issues', {
-      header: 'Unestimated Issues',
-      cell: (ctx) => <span className="tabular-nums">{ctx.getValue()}</span>,
-    }),
-    helper.accessor('points', {
-      header: 'Points',
-      cell: (ctx) => <span className="tabular-nums">{formatPoints(ctx.getValue())}</span>,
-    }),
+    dateColumn('product_start', 'Product Start', projectProductStart, timeZone),
+    dateColumn('eng_start', 'Eng Start', projectEngineeringStart, timeZone),
+    dateColumn('qa_start', 'QA Start', projectQaStart, timeZone),
+    dateColumn('done_at', 'Done', projectDoneAt, timeZone),
     helper.accessor((row) => doneSortValue(row), {
       id: 'done_points',
-      header: 'Done',
+      header: 'Progress',
+      meta: { className: 'w-36' },
       sortUndefined: 'last',
       cell: (ctx) => (
         <ProjectDoneCell
@@ -420,22 +362,6 @@ function createColumns(
           state={ctx.row.original.state}
         />
       ),
-    }),
-    helper.accessor((row) => projectHealthSortRank(row), {
-      id: 'health',
-      header: 'Health',
-      cell: (ctx) => {
-        const project = ctx.row.original
-        return (
-          <ProjectHealthCell
-            health={project.health}
-            expectedDonePoints={project.expected_done_points}
-            points={project.points}
-            workingDaysLeft={project.working_days_left}
-            state={project.state}
-          />
-        )
-      },
     }),
   ]
 }
@@ -455,16 +381,17 @@ export function ProjectsTable({
   onSyncProject?: (project: ProjectOut) => void
   emptyMessage?: string
 }) {
+  const timeZone = useTimezone()
   const columns = useMemo(
-    () => createColumns(onToggleExcluded, onSyncProject),
-    [onToggleExcluded, onSyncProject],
+    () => createColumns(onToggleExcluded, onSyncProject, timeZone),
+    [onToggleExcluded, onSyncProject, timeZone],
   )
   return (
     <TooltipProvider>
       <DataTable
         columns={columns}
         data={projects}
-        centerExcept={['name']}
+        centerExcept={['name', 'stage']}
         emptyMessage={emptyMessage}
         onRowClick={onSelect}
         isRowSelected={(row) => row.id === selectedProjectId}
