@@ -18,6 +18,7 @@ export const queryKeys = {
   teams: ['teams'] as const,
   config: ['config'] as const,
   settings: APP_SETTINGS_QUERY_KEY,
+  projectStages: ['project-stages'] as const,
   cycles: (teamId: number | null) => ['cycles', teamId] as const,
   cycle: (scope: Scope | null) => scopeKey('cycle', scope),
   issues: (scope: Scope | null) => scopeKey('issues', scope),

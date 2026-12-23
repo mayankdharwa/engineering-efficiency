@@ -7,6 +7,7 @@ import {
 } from '@/components/ui/tooltip'
 import { formatPoints } from '../lib/format'
 import { toIssueLite } from '../lib/issue'
+import { projectEngineeringStart } from '../lib/projectState'
 import { buildPersonLoad, type CountedPerson, type PersonLoadBar } from '../lib/personLoad'
 import type { ProjectOut } from '../types'
 import { GroupBadge } from './GroupBadge'
@@ -100,7 +101,7 @@ export function PersonLoadChart({
           name: project.name,
           excluded: project.excluded,
           state: project.state,
-          startDate: project.start_date,
+          startDate: projectEngineeringStart(project),
           targetDate: project.target_date,
           issues: project.issues.map(toIssueLite),
         })),

@@ -33,6 +33,8 @@ from .models import (
     Project,
     ProjectDueDateChange,
     ProjectIssue,
+    ProjectStatus,
+    ProjectStatusChange,
     SyncRun,
     Team,
     TeamCost,
@@ -76,9 +78,15 @@ EXPORT_MODELS = (
     Project,
     ProjectIssue,
     ProjectDueDateChange,
+    ProjectStatus,
+    ProjectStatusChange,
     SyncRun,
 )
 TABLE_NAMES = tuple(model.__tablename__ for model in EXPORT_MODELS)
+# Added after schema version 5 snapshots were in use; older files load without them.
+OPTIONAL_TABLES = frozenset(
+    {ProjectStatus.__tablename__, ProjectStatusChange.__tablename__}
+)
 
 
 class TransferError(ValueError):
@@ -206,11 +214,15 @@ def _parse_export(payload: object) -> dict[str, list[dict[str, Any]]]:
         raise TransferError("Export is missing a tables object.")
 
     tables: dict[str, list[dict[str, Any]]] = {}
-    missing = [name for name in TABLE_NAMES if name not in raw_tables]
+    missing = [
+        name
+        for name in TABLE_NAMES
+        if name not in raw_tables and name not in OPTIONAL_TABLES
+    ]
     if missing:
         raise TransferError(f"Export is missing tables: {', '.join(missing)}.")
     for name in TABLE_NAMES:
-        rows = raw_tables[name]
+        rows = raw_tables.get(name, [])
         if not isinstance(rows, list):
             raise TransferError(f"Table {name} must be a list of rows.")
         parsed: list[dict[str, Any]] = []

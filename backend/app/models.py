@@ -112,6 +112,11 @@ class AppSettings(Base):
     # NULL means "not customised": readers fall back to
     # ``app.app_settings.DEFAULT_ADHOC_LABELS``.
     adhoc_labels: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    # Delivery-flow stage key -> Linear project status id. NULL or a missing key
+    # means "match by name"; see ``app.project_stages``.
+    project_stage_statuses: Mapped[dict[str, str] | None] = mapped_column(
+        JSON, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utcnow, onupdate=utcnow
@@ -301,6 +306,11 @@ class Project(Base):
     name: Mapped[str] = mapped_column(String(255))
     state: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # When the project was created in Linear (``created_at`` is the local row).
+    linear_created_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    # Last time the activity log (status and due-date changes) was downloaded.
+    history_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     start_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
     target_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
@@ -319,6 +329,9 @@ class Project(Base):
         back_populates="project", cascade="all, delete-orphan"
     )
     due_date_changes: Mapped[list[ProjectDueDateChange]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
+    status_changes: Mapped[list[ProjectStatusChange]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
 
@@ -400,6 +413,62 @@ class ProjectDueDateChange(Base):
     raw: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
     project: Mapped[Project] = relationship(back_populates="due_date_changes")
+
+
+class ProjectStatus(Base):
+    """A workspace-level Linear project status (e.g. "PRD Drafted").
+
+    Refreshed on every project sync so the stage configuration can offer the
+    current names. Statuses deleted in Linear are dropped.
+    """
+
+    __tablename__ = "project_statuses"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    linear_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    position: Mapped[float] = mapped_column(Float, default=0.0)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utcnow, onupdate=utcnow
+    )
+
+
+class ProjectStatusChange(Base):
+    """One status change from a Linear project's activity log.
+
+    Status ids are kept as Linear reports them, together with the name the
+    status had when the change happened, so renamed and deleted statuses
+    still read correctly.
+    """
+
+    __tablename__ = "project_status_changes"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "linear_id",
+            name="uq_project_status_changes_project_linear",
+        ),
+        Index("ix_project_status_changes_team_id_project_id", "team_id", "project_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    team_id: Mapped[int] = mapped_column(
+        ForeignKey("teams.id", ondelete="CASCADE"), index=True
+    )
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    linear_id: Mapped[str] = mapped_column(String(128))
+    changed_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    from_status_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    from_status_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    from_status_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    to_status_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    to_status_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    to_status_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    project: Mapped[Project] = relationship(back_populates="status_changes")
 
 
 class TeamCost(Base):

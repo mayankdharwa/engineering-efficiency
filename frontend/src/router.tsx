@@ -126,6 +126,15 @@ const cycleRoute = createRoute({
   ),
 })
 
+const stagesRoute = createRoute({
+  getParentRoute: () => configRoute,
+  path: '/stages',
+  component: lazyRouteComponent(
+    () => import('./components/ProjectStagesPanel'),
+    'ProjectStagesPanel',
+  ),
+})
+
 const groupsRoute = createRoute({
   getParentRoute: () => configRoute,
   path: '/groups',
@@ -165,6 +174,7 @@ const routeTree = rootRoute.addChildren([
       linearRoute,
       timeRoute,
       cycleRoute,
+      stagesRoute,
       groupsRoute,
       teamRoute,
       dataRoute,

@@ -90,8 +90,8 @@ def refresh_projects(team_id: int, db: Session = Depends(get_db)) -> ProjectRefr
         )
         if summary.projects_skipped:
             message += (
-                f" Left {summary.projects_skipped} project(s) outside "
-                "Planning and In Progress unchanged."
+                f" Left {summary.projects_skipped} project(s) before PRD Drafted "
+                "or already completed unchanged."
             )
         record_sync_run(
             db,

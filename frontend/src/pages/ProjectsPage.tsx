@@ -12,23 +12,24 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '../api'
 import { NoTeamsCard } from '../components/NoTeamsCard'
 import { PersonLoadSection } from '../components/PersonLoadSection'
-import { ProjectCostSection } from '../components/ProjectCostSection'
 import { ProjectDetailCard } from '../components/ProjectDetailCard'
 import { ProjectDetailsSection } from '../components/ProjectDetailsSection'
+import {
+  ProjectFlowTableSection,
+  ProjectFlowTimelineSection,
+} from '../components/ProjectFlowSection'
+import { ProjectFlowStats } from '../components/ProjectFlowStats'
 import { ProjectRangeSelect } from '../components/ProjectRangeSelect'
-import { ProjectSpanSection } from '../components/ProjectSpanSection'
-import { ProjectStats } from '../components/ProjectStats'
-import { ProjectTrajectorySection } from '../components/ProjectTrajectorySection'
+import { ProjectStageFilter } from '../components/ProjectStageFilter'
+import { ProjectWaitingSection } from '../components/ProjectWaitingSection'
 import { TeamPicker } from '../components/TeamPicker'
 import { useCanRefresh } from '../hooks/useAuth'
 import { useSelectedTeam } from '../hooks/useSelectedTeam'
 import { formatRelative } from '../lib/format'
+import { flowSummaries } from '../lib/projectFlow'
 import { notifySuccess } from '../lib/notify'
 import { DEFAULT_PROJECT_RANGE_MONTHS, type ProjectRangeMonths } from '../lib/projectRange'
-import {
-  DEFAULT_PROJECT_STATES,
-  filterProjectsByState,
-} from '../lib/projectState'
+import { DEFAULT_STAGE_FILTER, filterProjectsByStage } from '../lib/projectState'
 import { invalidateTeamData, queryKeys } from '../lib/queryKeys'
 import type { Scope } from '../lib/scope'
 import type { ProjectOut } from '../types'
@@ -57,8 +58,8 @@ export function ProjectsPage() {
     selectedTeam,
   } = useSelectedTeam()
   const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null)
-  const [selectedStates, setSelectedStates] = useState<Set<string>>(
-    () => new Set(DEFAULT_PROJECT_STATES),
+  const [selectedStages, setSelectedStages] = useState<Set<string>>(
+    () => new Set(DEFAULT_STAGE_FILTER),
   )
   const [completedWithinMonths, setCompletedWithinMonths] = useState<ProjectRangeMonths>(
     DEFAULT_PROJECT_RANGE_MONTHS,
@@ -75,17 +76,22 @@ export function ProjectsPage() {
   const projects = projectsQuery.data ?? []
 
   const visibleProjects = useMemo(
-    () => filterProjectsByState(projects, selectedStates),
-    [projects, selectedStates],
+    () => filterProjectsByStage(projects, selectedStages),
+    [projects, selectedStages],
   )
-  const selectedProject =
-    visibleProjects.find((project) => project.id === selectedProjectId) ?? null
+  const summaries = useMemo(() => flowSummaries(projects), [projects])
+  // Fixed per load so every flow figure on the page is measured from one moment.
+  const now = useMemo(() => Date.now(), [projects])
+  const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null
+  const toggleSelected = (project: ProjectOut) =>
+    setSelectedProjectId((current) => (current === project.id ? null : project.id))
 
   const refreshMutation = useMutation({
     mutationFn: (teamId: number) => api.refreshProjects(teamId),
     onSuccess: (result, teamId) => {
       notifySuccess(result.message ?? `Synced ${result.projects_synced} project(s).`)
       invalidateTeamData(queryClient, teamId)
+      queryClient.invalidateQueries({ queryKey: queryKeys.projectStages })
     },
   })
   const excludeMutation = useMutation({
@@ -148,7 +154,7 @@ export function ProjectsPage() {
                   {lastSynced
                     ? `Projects synced ${formatRelative(lastSynced)}`
                     : 'Projects have not been synced yet'}
-                  {' · issues sync for Planning and In Progress'}
+                  {' · issues and stage history sync from PRD Drafted onwards'}
                 </p>
               )}
             </div>
@@ -156,6 +162,9 @@ export function ProjectsPage() {
               value={completedWithinMonths}
               onChange={setCompletedWithinMonths}
             />
+            <div className="w-60 shrink-0">
+              <ProjectStageFilter selected={selectedStages} onChange={setSelectedStages} />
+            </div>
             <Button
               type="button"
               disabled={selectedTeamId === null || refreshMutation.isPending || !canRefresh}
@@ -168,8 +177,8 @@ export function ProjectsPage() {
           </div>
 
           {projectsQuery.isLoading ? (
-            <div className="grid gap-4 sm:grid-cols-3">
-              {Array.from({ length: 3 }).map((_, index) => (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {Array.from({ length: 7 }).map((_, index) => (
                 <Skeleton key={index} className="h-24 w-full" />
               ))}
             </div>
@@ -179,24 +188,32 @@ export function ProjectsPage() {
             <NoProjectsCard />
           ) : (
             <>
-              <ProjectStats projects={projects} />
+              <ProjectFlowStats summaries={summaries} />
+              <ProjectWaitingSection
+                projects={projects}
+                now={now}
+                selectedProjectId={selectedProjectId}
+                onSelect={toggleSelected}
+              />
               <ProjectDetailsSection
                 projects={visibleProjects}
-                selectedStates={selectedStates}
-                onSelectedStatesChange={setSelectedStates}
                 selectedProjectId={selectedProjectId}
-                onSelect={(project) =>
-                  setSelectedProjectId((current) =>
-                    current === project.id ? null : project.id,
-                  )
-                }
+                onSelect={toggleSelected}
                 onToggleExcluded={onToggleExcluded}
                 onSyncProject={onSyncProject}
               />
-              <ProjectSpanSection projects={projects} scope={scope} />
-              <ProjectTrajectorySection projects={projects} />
+              <ProjectFlowTimelineSection
+                projects={visibleProjects}
+                now={now}
+                onSelect={toggleSelected}
+              />
+              <ProjectFlowTableSection
+                projects={visibleProjects}
+                summaries={summaries}
+                selectedProjectId={selectedProjectId}
+                onSelect={toggleSelected}
+              />
               <PersonLoadSection projects={projects} scope={scope} />
-              <ProjectCostSection projects={projects} />
               {selectedProject && <ProjectDetailCard project={selectedProject} />}
             </>
           )}

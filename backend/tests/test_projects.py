@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, select
@@ -23,39 +22,83 @@ from app.linear_client import (
 )
 from app.main import app
 from app.models import (
-    AppSettings,
     Cycle,
     Issue,
     Project,
     ProjectDueDateChange,
     ProjectIssue,
+    ProjectStatus,
     Team,
     TeamCost,
 )
 from app.projects import (
-    HEALTH_AHEAD,
-    HEALTH_LAGGING,
-    HEALTH_ON_TRACK,
     compute_team_project_costs,
     months_before,
-    project_schedule_health,
 )
 from app.sync import sync_project, sync_team_projects
 from tests.auth_helpers import authenticate
 
+# Linear project statuses offered by the fake client, matched to stages by name.
+STATUS_BACKLOG = {"id": "st-backlog", "name": "Backlog", "type": "backlog"}
+STATUS_UNDER_CONSIDERATION = {"id": "st-uc", "name": "Under Consideration", "type": "backlog"}
+STATUS_PRD_DRAFTED = {"id": "st-prd-drafted", "name": "PRD Drafted", "type": "planned"}
+STATUS_PRD_COMPLETE = {"id": "st-prd-complete", "name": "PRD Complete", "type": "planned"}
+STATUS_ENG_PLANNING = {"id": "st-eng-planning", "name": "Engineering Planning", "type": "started"}
+STATUS_DEV = {"id": "st-dev", "name": "Dev In Progress", "type": "started"}
+STATUS_READY_QA = {"id": "st-ready-qa", "name": "Ready For QA", "type": "started"}
+STATUS_READY_UAT = {"id": "st-ready-uat", "name": "Ready for UAT", "type": "started"}
+STATUS_COMPLETED = {"id": "st-done", "name": "Completed", "type": "completed"}
+STATUS_PAUSED = {"id": "st-paused", "name": "Paused", "type": "paused"}
+STATUS_CANCELED = {"id": "st-canceled", "name": "Canceled", "type": "canceled"}
+FAKE_STATUSES = [
+    STATUS_BACKLOG,
+    STATUS_UNDER_CONSIDERATION,
+    STATUS_PRD_DRAFTED,
+    STATUS_PRD_COMPLETE,
+    STATUS_ENG_PLANNING,
+    STATUS_DEV,
+    STATUS_READY_QA,
+    STATUS_READY_UAT,
+    STATUS_COMPLETED,
+    STATUS_PAUSED,
+    STATUS_CANCELED,
+]
+# Payloads that only carry the old ``state`` field get a matching status.
+_STATUS_FOR_STATE = {
+    "started": STATUS_DEV,
+    "completed": STATUS_COMPLETED,
+    "planned": STATUS_BACKLOG,
+    "paused": STATUS_PAUSED,
+    "canceled": STATUS_CANCELED,
+}
+
+
+def _with_status(project: dict) -> dict:
+    if "status" in project or project.get("state") not in _STATUS_FOR_STATE:
+        return project
+    return {**project, "status": dict(_STATUS_FOR_STATE[project["state"]])}
+
 
 class _FakeProjectClient:
     def __init__(self, projects: list[dict], issues: list[dict]) -> None:
-        self._projects = projects
+        self._projects = [_with_status(project) for project in projects]
         self._issues = issues
+
+    def project_statuses(self) -> list[dict]:
+        return [dict(status, position=index) for index, status in enumerate(FAKE_STATUSES)]
 
     def team_project_summaries(self, team_id: str) -> list[dict]:
         return self._projects
 
-    def team_projects(self, team_id: str) -> list[dict]:
-        return self._projects
+    def team_projects(self, team_id: str, status_ids=()) -> list[dict]:
+        ids = set(status_ids)
+        return [
+            project
+            for project in self._projects
+            if (project.get("status") or {}).get("id") in ids
+        ]
 
-    def team_project_issues(self, team_id: str) -> list[dict]:
+    def team_project_issues(self, team_id: str, status_ids=()) -> list[dict]:
         return self._issues
 
 
@@ -132,8 +175,9 @@ def test_sync_upserts_replaces_and_drops_stale_projects() -> None:
         assert project is not None
         assert project.name == "Alpha renamed"
         assert project.state == "completed"
+        # A project that has just completed gets one final snapshot.
         replacements = list(db.scalars(select(ProjectIssue)).all())
-        assert [row.identifier for row in replacements] == ["ENG-1"]
+        assert [row.identifier for row in replacements] == ["ENG-2"]
 
 
 def test_sync_skips_sub_issues() -> None:
@@ -766,7 +810,11 @@ def test_update_project_excluded() -> None:
     assert missing.status_code == 404
 
 
-def test_sync_leaves_completed_projects_unchanged() -> None:
+def _empty_history() -> dict:
+    return {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}
+
+
+def test_sync_downloads_completed_projects_once() -> None:
     with _session() as db:
         team = _add_team(db)
         done = Project(
@@ -774,15 +822,20 @@ def test_sync_leaves_completed_projects_unchanged() -> None:
             linear_id="p-done",
             name="Done",
             state="completed",
+            status_id=STATUS_COMPLETED["id"],
             target_date="2026-04-01",
             last_synced_at=datetime(2026, 1, 1, tzinfo=UTC),
+            history_synced_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
         finishing = Project(
-            team_id=team.id, linear_id="p-finish", name="Finishing", state="started"
+            team_id=team.id,
+            linear_id="p-finish",
+            name="Finishing",
+            state="started",
+            status_id=STATUS_DEV["id"],
         )
-        live = Project(team_id=team.id, linear_id="p-live", name="Live", state="started")
         stale = Project(team_id=team.id, linear_id="p-old", name="Old")
-        db.add_all([done, finishing, live, stale])
+        db.add_all([done, finishing, stale])
         db.flush()
         db.add_all(
             [
@@ -817,261 +870,148 @@ def test_sync_leaves_completed_projects_unchanged() -> None:
         db.commit()
 
         class _Client(_FakeProjectClient):
-            def __init__(self) -> None:
+            def __init__(self, finish_name: str) -> None:
                 super().__init__(
                     [
                         {
                             "id": "p-done",
                             "name": "Done renamed",
-                            "state": "completed",
+                            "status": STATUS_COMPLETED,
                             "targetDate": "2026-08-01",
-                            "history": {
-                                "nodes": [{"id": "h-new", "createdAt": "2026-06-01T00:00:00Z"}],
-                                "pageInfo": {"hasNextPage": True, "endCursor": "cursor-1"},
-                            },
                         },
-                        {
-                            "id": "p-finish",
-                            "name": "Finishing",
-                            "state": "completed",
-                            "history": {
-                                "nodes": [],
-                                "pageInfo": {"hasNextPage": False, "endCursor": None},
-                            },
-                        },
-                        {
-                            "id": "p-live",
-                            "name": "Live renamed",
-                            "state": "started",
-                            "history": {
-                                "nodes": [],
-                                "pageInfo": {"hasNextPage": False, "endCursor": None},
-                            },
-                        },
-                        {
-                            "id": "p-new",
-                            "name": "New",
-                            "state": "planned",
-                            "history": {
-                                "nodes": [],
-                                "pageInfo": {"hasNextPage": False, "endCursor": None},
-                            },
-                        },
+                        {"id": "p-finish", "name": finish_name, "status": STATUS_COMPLETED},
+                        {"id": "p-live", "name": "Live", "status": STATUS_DEV},
+                        {"id": "p-new", "name": "New", "status": STATUS_BACKLOG},
                     ],
                     [
                         {
-                            "id": "i-done-new",
-                            "identifier": "ENG-99",
-                            "title": "Should not land on an already completed project",
-                            "estimate": 8.0,
-                            "project": {"id": "p-done", "name": "Done renamed"},
+                            "id": "i-live",
+                            "identifier": "ENG-2",
+                            "title": "Live work",
+                            "estimate": 1.0,
+                            "project": {"id": "p-live", "name": "Live"},
                         },
+                    ],
+                )
+                self.issue_calls: list[str] = []
+                self.history_calls: list[str] = []
+
+            def project_issues(self, project_id: str) -> list[dict]:
+                self.issue_calls.append(project_id)
+                if project_id == "p-finish":
+                    return [
                         {
                             "id": "i-finish",
                             "identifier": "ENG-3",
                             "title": "Final",
                             "estimate": 2.0,
                             "project": {"id": "p-finish", "name": "Finishing"},
-                        },
-                        {
-                            "id": "i-live",
-                            "identifier": "ENG-2",
-                            "title": "Live work",
-                            "estimate": 1.0,
-                            "project": {"id": "p-live", "name": "Live renamed"},
-                        },
-                    ],
-                )
-                self.project_calls: list[str] = []
-
-            def project_issues(self, project_id: str) -> list[dict]:
-                self.project_calls.append(project_id)
+                        }
+                    ]
                 return []
 
             def project_history(self, project_id: str, after: str | None = None) -> dict:
-                raise AssertionError(f"history fetched for {project_id}")
+                self.history_calls.append(project_id)
+                return _empty_history()
 
-        client = _Client()
+        client = _Client("Finishing")
         summary = sync_team_projects(db, client, team)
-        assert summary.projects_skipped == 3
-        assert summary.projects_synced == 1
-        assert summary.issues_synced == 1
-        assert client.project_calls == ["p-live"]
+        assert summary.projects_skipped == 2
+        assert summary.projects_synced == 2
+        assert sorted(client.issue_calls) == ["p-finish", "p-live"]
+        assert sorted(client.history_calls) == ["p-finish", "p-live"]
 
         done_row = db.scalar(select(Project).where(Project.linear_id == "p-done"))
         assert done_row is not None
         assert done_row.name == "Done renamed"
-        assert done_row.state == "completed"
         assert done_row.target_date == "2026-08-01"
         assert done_row.last_synced_at == datetime(2026, 1, 1, tzinfo=UTC)
-        done_issues = list(
-            db.scalars(select(ProjectIssue).where(ProjectIssue.project_id == done_row.id)).all()
-        )
-        assert [issue.identifier for issue in done_issues] == ["ENG-9"]
-        changes = list(
-            db.scalars(
-                select(ProjectDueDateChange).where(ProjectDueDateChange.project_id == done_row.id)
-            ).all()
-        )
-        assert [change.linear_id for change in changes] == ["h-old"]
+        done_issues = db.scalars(
+            select(ProjectIssue.identifier).where(ProjectIssue.project_id == done_row.id)
+        ).all()
+        assert list(done_issues) == ["ENG-9"]
+        changes = db.scalars(
+            select(ProjectDueDateChange.linear_id).where(
+                ProjectDueDateChange.project_id == done_row.id
+            )
+        ).all()
+        assert list(changes) == ["h-old"]
 
         finished = db.scalar(select(Project).where(Project.linear_id == "p-finish"))
         assert finished is not None
-        assert finished.state == "completed"
-        finished_issues = list(
-            db.scalars(select(ProjectIssue).where(ProjectIssue.project_id == finished.id)).all()
-        )
-        assert [issue.identifier for issue in finished_issues] == ["ENG-8"]
+        assert finished.status_id == STATUS_COMPLETED["id"]
+        assert finished.history_synced_at is not None
+        finished_issues = db.scalars(
+            select(ProjectIssue.identifier).where(ProjectIssue.project_id == finished.id)
+        ).all()
+        assert list(finished_issues) == ["ENG-3"]
         assert db.scalar(select(Project).where(Project.linear_id == "p-old")) is None
 
-        again = _FakeProjectClient(
-            [
-                {"id": "p-done", "name": "Done renamed", "state": "completed"},
-                {"id": "p-finish", "name": "Finishing renamed", "state": "completed"},
-                {"id": "p-live", "name": "Live renamed", "state": "started"},
-                {"id": "p-new", "name": "New", "state": "planned"},
-            ],
-            [
-                {
-                    "id": "i-finish-later",
-                    "identifier": "ENG-30",
-                    "title": "Too late",
-                    "project": {"id": "p-finish", "name": "Finishing renamed"},
-                }
-            ],
-        )
+        again = _Client("Finishing renamed")
         second = sync_team_projects(db, again, team)
         assert second.projects_skipped == 3
+        assert again.issue_calls == ["p-live"]
+        assert again.history_calls == ["p-live"]
         kept = db.scalar(select(Project).where(Project.linear_id == "p-finish"))
         assert kept is not None
         assert kept.name == "Finishing renamed"
-        kept_issues = list(
-            db.scalars(select(ProjectIssue).where(ProjectIssue.project_id == kept.id)).all()
-        )
-        assert [issue.identifier for issue in kept_issues] == ["ENG-8"]
+        kept_issues = db.scalars(
+            select(ProjectIssue.identifier).where(ProjectIssue.project_id == kept.id)
+        ).all()
+        assert list(kept_issues) == ["ENG-3"]
 
 
-def test_sync_uses_linear_status_names_for_issue_refresh() -> None:
+def test_sync_scope_follows_stage_statuses() -> None:
     with _session() as db:
         team = _add_team(db)
-        paused = Project(
-            team_id=team.id,
-            linear_id="p-paused",
-            name="Paused",
-            state="paused",
-        )
-        db.add(paused)
-        db.flush()
-        db.add(
-            ProjectIssue(
-                team_id=team.id,
-                project_id=paused.id,
-                linear_id="i-paused",
-                identifier="ENG-7",
-                title="Parked",
-                estimate=4.0,
-            )
-        )
-        db.commit()
+        legacy = {"id": "st-legacy", "name": "In Progress", "type": "started"}
 
         class _Client(_FakeProjectClient):
             def __init__(self) -> None:
                 super().__init__(
                     [
-                        {
-                            "id": "p-paused",
-                            "name": "Paused",
-                            "state": "paused",
-                            "status": {"name": "Paused", "type": "paused"},
-                            "history": {
-                                "nodes": [{"id": "h-paused"}],
-                                "pageInfo": {"hasNextPage": True, "endCursor": "c1"},
-                            },
-                        },
-                        {
-                            "id": "p-now",
-                            "name": "Now",
-                            "state": "started",
-                            "status": {"name": "In Progress", "type": "started"},
-                            "history": {
-                                "nodes": [],
-                                "pageInfo": {"hasNextPage": False, "endCursor": None},
-                            },
-                        },
-                        {
-                            "id": "p-plan",
-                            "name": "Plan",
-                            "state": "planned",
-                            "status": {"name": "Planning", "type": "planned"},
-                            "history": {
-                                "nodes": [],
-                                "pageInfo": {"hasNextPage": False, "endCursor": None},
-                            },
-                        },
-                        {
-                            "id": "p-custom",
-                            "name": "Custom",
-                            "state": "started",
-                            "status": {"name": "Building", "type": "started"},
-                        },
+                        {"id": "p-backlog", "name": "Idea", "status": STATUS_BACKLOG},
+                        {"id": "p-uc", "name": "Maybe", "status": STATUS_UNDER_CONSIDERATION},
+                        {"id": "p-prd", "name": "Spec", "status": STATUS_PRD_DRAFTED},
+                        {"id": "p-paused", "name": "Parked", "status": STATUS_PAUSED},
+                        {"id": "p-legacy", "name": "Old flow", "status": legacy},
                     ],
-                    [
-                        {
-                            "id": "i-paused-new",
-                            "identifier": "ENG-70",
-                            "title": "Should stay out",
-                            "project": {"id": "p-paused"},
-                        },
-                        {
-                            "id": "i-now",
-                            "identifier": "ENG-1",
-                            "title": "Active",
-                            "estimate": 2.0,
-                            "project": {"id": "p-now"},
-                        },
-                        {
-                            "id": "i-plan",
-                            "identifier": "ENG-2",
-                            "title": "Upcoming",
-                            "estimate": 1.0,
-                            "project": {"id": "p-plan"},
-                        },
-                    ],
+                    [],
                 )
-                self.project_calls: list[str] = []
+                self.issue_calls: list[str] = []
+                self.status_filters: list[set[str]] = []
+
+            def team_projects(self, team_id: str, status_ids=()) -> list[dict]:
+                self.status_filters.append(set(status_ids))
+                return super().team_projects(team_id, status_ids)
 
             def project_issues(self, project_id: str) -> list[dict]:
-                self.project_calls.append(project_id)
+                self.issue_calls.append(project_id)
                 return []
 
             def project_history(self, project_id: str, after: str | None = None) -> dict:
-                raise AssertionError(f"history fetched for {project_id}")
+                return _empty_history()
 
         client = _Client()
         summary = sync_team_projects(db, client, team)
         assert summary.projects_synced == 2
-        assert summary.projects_skipped == 2
-        assert summary.issues_synced == 2
-        assert client.project_calls == ["p-now", "p-plan"]
+        assert summary.projects_skipped == 3
+        assert sorted(client.issue_calls) == ["p-paused", "p-prd"]
+        assert STATUS_PRD_DRAFTED["id"] in client.status_filters[0]
+        assert STATUS_PAUSED["id"] in client.status_filters[0]
+        assert STATUS_COMPLETED["id"] not in client.status_filters[0]
+        assert STATUS_BACKLOG["id"] not in client.status_filters[0]
 
-        paused_row = db.scalar(select(Project).where(Project.linear_id == "p-paused"))
-        assert paused_row is not None
-        paused_issues = list(
-            db.scalars(select(ProjectIssue).where(ProjectIssue.project_id == paused_row.id)).all()
-        )
-        assert [issue.identifier for issue in paused_issues] == ["ENG-7"]
-        plan = db.scalar(select(Project).where(Project.linear_id == "p-plan"))
-        assert plan is not None
-        assert plan.state == "planned"
-        assert plan.status_name == "Planning"
-        custom = db.scalar(select(Project).where(Project.linear_id == "p-custom"))
-        assert custom is not None
-        assert custom.state == "started"
-        assert custom.status_name == "Building"
-        custom_issues = list(
-            db.scalars(select(ProjectIssue).where(ProjectIssue.project_id == custom.id)).all()
-        )
-        assert custom_issues == []
+        prd = db.scalar(select(Project).where(Project.linear_id == "p-prd"))
+        assert prd is not None
+        assert prd.status_id == STATUS_PRD_DRAFTED["id"]
+        assert prd.status_name == "PRD Drafted"
+        assert prd.history_synced_at is not None
+        backlog = db.scalar(select(Project).where(Project.linear_id == "p-backlog"))
+        assert backlog is not None
+        assert backlog.history_synced_at is None
+        statuses = db.scalars(select(ProjectStatus.name).order_by(ProjectStatus.position)).all()
+        assert list(statuses) == [status["name"] for status in FAKE_STATUSES]
 
 
 def test_sync_project_refreshes_one_completed_project() -> None:
@@ -1160,138 +1100,6 @@ def test_sync_project_refreshes_one_completed_project() -> None:
         assert len(live_issues) == 1
         history = list(db.scalars(select(ProjectDueDateChange)).all())
         assert [change.to_date for change in history] == ["2026-09-01"]
-
-
-def _health(
-    points: float,
-    done_points: float,
-    target_date: str | None,
-    now: datetime,
-) -> tuple[str | None, float | None, float | None]:
-    return project_schedule_health(
-        points=points,
-        done_points=done_points,
-        target_date=target_date,
-        now=now,
-        tz=ZoneInfo("UTC"),
-        cutoff_hour=19,
-    )
-
-
-def test_project_health_requires_target_date() -> None:
-    now = datetime(2026, 10, 14, 11, 0, tzinfo=UTC)
-    assert _health(10, 2, None, now) == (None, None, None)
-    assert _health(10, 2, "not-a-date", now) == (None, None, None)
-
-
-def test_project_health_on_track_within_one_day_buffer() -> None:
-    # Wednesday before cutoff; target Friday → 3 working days left.
-    now = datetime(2026, 10, 14, 11, 0, tzinfo=UTC)
-    # 6 remaining points need exactly 3 days → On Track; expected done = 10 - 6 = 4.
-    assert _health(10, 4, "2026-10-16", now) == (HEALTH_ON_TRACK, 4.0, 3.0)
-    # 1 day spare (4 remaining points / 2 days needed vs 3 left) stays On Track.
-    assert _health(10, 6, "2026-10-16", now) == (HEALTH_ON_TRACK, 4.0, 3.0)
-    # 1 day behind (8 remaining / 4 days needed vs 3 left) stays On Track.
-    assert _health(10, 2, "2026-10-16", now) == (HEALTH_ON_TRACK, 4.0, 3.0)
-
-
-def test_project_health_ahead_and_lagging_beyond_buffer() -> None:
-    now = datetime(2026, 10, 14, 11, 0, tzinfo=UTC)
-    # 2 remaining points need 1 day vs 3 left → 2 days spare → Ahead.
-    assert _health(10, 8, "2026-10-16", now) == (HEALTH_AHEAD, 4.0, 3.0)
-    # 10 remaining points need 5 days vs 3 left → 2 days short → Lagging.
-    assert _health(10, 0, "2026-10-16", now) == (HEALTH_LAGGING, 4.0, 3.0)
-
-
-def test_project_health_uses_cutoff_and_skips_weekends() -> None:
-    after_cutoff = datetime(2026, 10, 14, 20, 0, tzinfo=UTC)
-    # After Wednesday cutoff, Thu + Fri remain.
-    health, expected, days = _health(10, 4, "2026-10-16", after_cutoff)
-    assert days == 2.0
-    assert expected == 6.0
-    assert health == HEALTH_ON_TRACK
-
-    friday = datetime(2026, 10, 16, 11, 0, tzinfo=UTC)
-    # Friday through Monday is Fri + Mon.
-    _, _, days = _health(4, 0, "2026-10-19", friday)
-    assert days == 2.0
-
-
-def test_project_costs_include_schedule_health() -> None:
-    now = datetime(2026, 10, 14, 11, 0, tzinfo=UTC)
-    with _session() as db:
-        team = _add_team(db)
-        project = Project(
-            team_id=team.id,
-            linear_id="p1",
-            name="Alpha",
-            target_date="2026-10-16",
-        )
-        db.add(project)
-        db.flush()
-        db.add(
-            ProjectIssue(
-                team_id=team.id,
-                project_id=project.id,
-                linear_id="i1",
-                identifier="ENG-1",
-                title="Work",
-                estimate=10.0,
-                state_type="started",
-            )
-        )
-        db.commit()
-
-        views = compute_team_project_costs(db, team, now=now)
-        assert views[0].health == HEALTH_LAGGING
-        assert views[0].expected_done_points == 4.0
-        assert views[0].working_days_left == 3.0
-
-
-def test_project_health_follows_app_timezone_and_cutoff() -> None:
-    now = datetime(2026, 10, 14, 13, 30, tzinfo=UTC)  # 13:30 UTC == 19:00 IST
-    with _session() as db:
-        team = _add_team(db)
-        project = Project(
-            team_id=team.id,
-            linear_id="p1",
-            name="Alpha",
-            target_date="2026-10-16",
-        )
-        db.add(project)
-        db.flush()
-        db.add(
-            ProjectIssue(
-                team_id=team.id,
-                project_id=project.id,
-                linear_id="i1",
-                identifier="ENG-1",
-                title="Work",
-                estimate=10.0,
-                state_type="started",
-            )
-        )
-        db.commit()
-
-        # Default settings are UTC / 19:00, so Wednesday still counts.
-        utc_view = compute_team_project_costs(db, team, now=now)[0]
-        assert utc_view.working_days_left == 3.0
-        assert utc_view.expected_done_points == 4.0
-
-        db.add(AppSettings(id=1, timezone="Asia/Kolkata", day_cutoff_hour=19))
-        db.commit()
-        ist_view = compute_team_project_costs(db, team, now=now)[0]
-        assert ist_view.working_days_left == 2.0
-        assert ist_view.expected_done_points == 6.0
-
-        settings = db.get(AppSettings, 1)
-        assert settings is not None
-        settings.timezone = "UTC"
-        settings.day_cutoff_hour = 12
-        db.commit()
-        early_cutoff = compute_team_project_costs(db, team, now=now)[0]
-        assert early_cutoff.working_days_left == 2.0
-        assert early_cutoff.expected_done_points == 6.0
 
 
 def test_sync_stores_due_date_changes_and_replaces_them() -> None:
@@ -1502,7 +1310,7 @@ def test_team_projects_fetches_history_separately_when_query_is_too_complex() ->
 
     client._post = _post  # type: ignore[method-assign]
     try:
-        projects = client.team_projects("team-1")
+        projects = client.team_projects("team-1", ["s1"])
     finally:
         client.close()
 
@@ -1548,7 +1356,7 @@ def test_project_issues_pages_across_teams() -> None:
     assert calls[1][1]["after"] == "cursor-1"
 
 
-def test_project_queries_omit_completed_projects() -> None:
+def test_project_queries_filter_by_status_id() -> None:
     client = LinearClient("test-key")
     calls: list[tuple[str, dict]] = []
 
@@ -1576,24 +1384,24 @@ def test_project_queries_omit_completed_projects() -> None:
 
     client._post = _post  # type: ignore[method-assign]
     try:
-        client.team_projects("team-1")
+        assert client.team_projects("team-1", []) == []
+        assert client.team_project_issues("team-1", []) == []
+        client.team_projects("team-1", ["s2", "s1"])
         client.team_project_summaries("team-1")
-        client.team_project_issues("team-1")
+        client.team_project_issues("team-1", ["s1", "s2"])
         assert client.project("p1") == {"id": "p1", "name": "Alpha", "state": "completed"}
     finally:
         client.close()
 
     assert calls[0][0] == TEAM_PROJECTS_QUERY
-    assert calls[0][1]["filter"] == {
-        "status": {"name": {"in": ["Planning", "In Progress"]}}
-    }
+    assert calls[0][1]["filter"] == {"status": {"id": {"in": ["s1", "s2"]}}}
     assert calls[1][0] == TEAM_PROJECTS_WITHOUT_HISTORY_QUERY
     assert calls[1][1]["filter"] is None
     assert calls[2][0] == TEAM_PROJECT_ISSUES_QUERY
     assert calls[2][1]["filter"] == {
         "project": {
             "null": False,
-            "status": {"name": {"in": ["Planning", "In Progress"]}},
+            "status": {"id": {"in": ["s1", "s2"]}},
         }
     }
     assert calls[3][0] == PROJECT_QUERY
