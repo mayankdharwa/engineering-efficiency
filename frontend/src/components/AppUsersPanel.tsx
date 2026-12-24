@@ -42,23 +42,23 @@ function roleLabel(role: UserRole): string {
 
 export function AppUsersPanel() {
   const queryClient = useQueryClient()
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
+  const [email, setEmail] = useState('')
   const [role, setRole] = useState<UserRole>('reader')
   const [pendingDelete, setPendingDelete] = useState<UserOut | null>(null)
 
   const authQuery = useQuery({ queryKey: queryKeys.auth, queryFn: api.getAuthStatus })
   const usersQuery = useQuery({ queryKey: queryKeys.users, queryFn: api.listUsers })
   const users = usersQuery.data ?? []
-  const currentUsername = authQuery.data?.username
+  const currentEmail = authQuery.data?.email
+  const domain = authQuery.data?.allowed_domain ?? 'peoplebox.ai'
   const adminCount = users.filter((user) => user.role === 'admin').length
+  const hasOwner = users.some((user) => user.owner)
 
   const createMutation = useMutation({
     mutationFn: api.createUser,
     onSuccess: (created) => {
-      notifySuccess(`Added ${created.username}.`)
-      setUsername('')
-      setPassword('')
+      notifySuccess(`Added ${created.email}.`)
+      setEmail('')
       setRole('reader')
       queryClient.invalidateQueries({ queryKey: queryKeys.users })
     },
@@ -68,7 +68,7 @@ export function AppUsersPanel() {
     mutationFn: ({ userId, nextRole }: { userId: number; nextRole: UserRole }) =>
       api.updateUser(userId, { role: nextRole }),
     onSuccess: (updated) => {
-      notifySuccess(`${updated.username} is now a ${roleLabel(updated.role).toLowerCase()}.`)
+      notifySuccess(`${updated.email} is now a ${roleLabel(updated.role).toLowerCase()}.`)
       queryClient.invalidateQueries({ queryKey: queryKeys.users })
       queryClient.invalidateQueries({ queryKey: queryKeys.auth })
     },
@@ -78,7 +78,7 @@ export function AppUsersPanel() {
     mutationFn: (userId: number) => api.deleteUser(userId),
     onSuccess: (_result, userId) => {
       const removed = users.find((user) => user.id === userId)
-      notifySuccess(removed ? `Deleted ${removed.username}.` : 'User deleted.')
+      notifySuccess(removed ? `Removed ${removed.email}.` : 'User removed.')
       setPendingDelete(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.users })
     },
@@ -86,7 +86,7 @@ export function AppUsersPanel() {
 
   const onCreate = (event: FormEvent) => {
     event.preventDefault()
-    createMutation.mutate({ username, password, role })
+    createMutation.mutate({ email, role })
   }
 
   return (
@@ -94,8 +94,10 @@ export function AppUsersPanel() {
       <CardHeader className="border-b">
         <CardTitle>App Users</CardTitle>
         <CardDescription>
-          Admins can open Settings. Managers can also run Linear refreshes.
-          Readers can view Cycles and Projects only.
+          Anyone with a @{domain} Google account can sign in and starts as a reader. Add
+          someone here to give them a role before their first sign-in. Admins can open
+          Settings; managers can also run Linear refreshes. The owner is set in the server
+          config and is always an admin.
         </CardDescription>
       </CardHeader>
       <CardContent className="gap-6">
@@ -103,28 +105,17 @@ export function AppUsersPanel() {
           className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,12rem)_auto]"
           onSubmit={onCreate}
         >
-          <div className="flex min-w-0 flex-col gap-2">
-            <Label htmlFor="new-user-name">Username</Label>
+          <div className="flex min-w-0 flex-col gap-2 xl:col-span-2">
+            <Label htmlFor="new-user-email">Email</Label>
             <Input
-              id="new-user-name"
-              name="username"
+              id="new-user-email"
+              name="email"
+              type="email"
               autoComplete="off"
+              placeholder={`name@${domain}`}
               required
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-            />
-          </div>
-          <div className="flex min-w-0 flex-col gap-2">
-            <Label htmlFor="new-user-password">Password</Label>
-            <Input
-              id="new-user-password"
-              name="password"
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={8}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
             />
           </div>
           <div className="flex min-w-0 flex-col gap-2">
@@ -151,19 +142,26 @@ export function AppUsersPanel() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Username</TableHead>
+                <TableHead>Email</TableHead>
                 <TableHead>Role</TableHead>
                 <TableHead className="text-right"> </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {users.map((user) => {
-                const isSelf = user.username === currentUsername
-                const lastAdmin = user.role === 'admin' && adminCount <= 1
+                const isSelf = user.email === currentEmail
+                // The owner always stays admin, so with an owner no one else is "last".
+                const lastAdmin = user.role === 'admin' && !hasOwner && adminCount <= 1
+                const locked = user.owner || lastAdmin
                 return (
                   <TableRow key={user.id}>
                     <TableCell>
-                      <span className="font-medium">{user.username}</span>
+                      <span className="font-medium">{user.email}</span>
+                      {user.owner ? (
+                        <Badge variant="outline" className="ml-2">
+                          Owner
+                        </Badge>
+                      ) : null}
                       {isSelf ? (
                         <Badge variant="secondary" className="ml-2">
                           You
@@ -178,8 +176,8 @@ export function AppUsersPanel() {
                           updateMutation.mutate({ userId: user.id, nextRole })
                         }
                         className="w-32"
-                        aria-label={`Role for ${user.username}`}
-                        disabled={updateMutation.isPending || lastAdmin}
+                        aria-label={`Role for ${user.email}`}
+                        disabled={updateMutation.isPending || locked}
                       />
                     </TableCell>
                     <TableCell className="text-right">
@@ -187,10 +185,10 @@ export function AppUsersPanel() {
                         type="button"
                         variant="ghost"
                         size="sm"
-                        disabled={isSelf || lastAdmin || deleteMutation.isPending}
+                        disabled={isSelf || locked || deleteMutation.isPending}
                         onClick={() => setPendingDelete(user)}
                       >
-                        Delete
+                        Remove
                       </Button>
                     </TableCell>
                   </TableRow>
@@ -206,8 +204,8 @@ export function AppUsersPanel() {
         onOpenChange={(open) => {
           if (!open) setPendingDelete(null)
         }}
-        title={<>Delete {pendingDelete?.username}?</>}
-        description="They will no longer be able to sign in."
+        title={<>Remove {pendingDelete?.email}?</>}
+        description="Their role is cleared. They can still sign in with Google, as a reader."
         onConfirm={() => pendingDelete && deleteMutation.mutate(pendingDelete.id)}
       />
     </Card>

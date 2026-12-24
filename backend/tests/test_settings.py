@@ -11,7 +11,7 @@ from app.app_settings import DEFAULT_ADHOC_LABELS, get_app_settings, normalise_l
 from app.database import Base, get_db
 from app.main import app
 from app.models import AppSettings
-from tests.auth_helpers import authenticate
+from tests.auth_helpers import authenticate, sign_in
 
 
 def _make_client():
@@ -140,17 +140,8 @@ def test_invalid_timezone_and_cutoff_are_rejected() -> None:
 def test_only_admins_can_update_settings() -> None:
     client, _sessions = _make_client()
     try:
-        created = client.post(
-            "/api/users",
-            json={"username": "reader", "password": "reader-password", "role": "reader"},
-        )
-        assert created.status_code == 201, created.text
         client.post("/api/auth/logout")
-        login = client.post(
-            "/api/auth/login",
-            json={"username": "reader", "password": "reader-password"},
-        )
-        assert login.status_code == 200
+        assert sign_in(client, "reader@peoplebox.ai").status_code == 303
 
         assert client.get("/api/settings").status_code == 200
         response = client.put("/api/settings", json={"adhoc_labels": ["Interrupt"]})

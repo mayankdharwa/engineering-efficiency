@@ -8,10 +8,11 @@ from sqlalchemy.orm import Session
 
 from ..auth import (
     ensure_another_admin,
-    hash_password,
+    is_owner,
     require_admin,
     user_to_out,
 )
+from ..config import settings
 from ..database import get_db
 from ..models import User, UserRole
 from ..schemas import UserCreateIn, UserOut, UserUpdateIn
@@ -28,22 +29,20 @@ def _user_or_404(db: Session, user_id: int) -> User:
 
 @router.get("", response_model=list[UserOut])
 def list_users(db: Session = Depends(get_db)) -> list[UserOut]:
-    rows = db.scalars(select(User).order_by(User.username)).all()
+    rows = db.scalars(select(User).order_by(User.email)).all()
     return [user_to_out(row) for row in rows]
 
 
 @router.post("", response_model=UserOut, status_code=201)
 def create_user(payload: UserCreateIn, db: Session = Depends(get_db)) -> UserOut:
-    existing = db.scalar(select(User).where(User.username == payload.username))
+    """Give someone a role before they first sign in with Google."""
+    domain = settings.google_allowed_domain
+    if not payload.email.endswith(f"@{domain}"):
+        raise HTTPException(status_code=400, detail=f"Only @{domain} accounts can sign in.")
+    existing = db.scalar(select(User).where(User.email == payload.email))
     if existing is not None:
-        raise HTTPException(
-            status_code=400, detail=f"Username '{payload.username}' is already taken."
-        )
-    user = User(
-        username=payload.username,
-        password_hash=hash_password(payload.password),
-        role=payload.role,
-    )
+        raise HTTPException(status_code=400, detail=f"{payload.email} is already listed.")
+    user = User(email=payload.email, role=payload.role)
     db.add(user)
     db.commit()
     db.refresh(user)
@@ -55,12 +54,12 @@ def update_user(
     user_id: int, payload: UserUpdateIn, db: Session = Depends(get_db)
 ) -> UserOut:
     user = _user_or_404(db, user_id)
-    if payload.role is not None and payload.role != user.role:
-        if payload.role != UserRole.ADMIN:
+    if payload.role is not None and payload.role != UserRole.ADMIN:
+        # Checked even when the role is unchanged, so the owner is never demoted.
+        if is_owner(user) or payload.role != user.role:
             ensure_another_admin(db, user)
+    if payload.role is not None and payload.role != user.role:
         user.role = payload.role
-    if payload.password is not None:
-        user.password_hash = hash_password(payload.password)
     db.commit()
     db.refresh(user)
     return user_to_out(user)

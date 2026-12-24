@@ -127,11 +127,41 @@ preset is tracked in `frontend/components.json`; re-apply it with
 `pnpm dlx shadcn@latest apply --preset b6FTt6ua8`.
 
 FastAPI serves both the JSON API under `/api` and the built React SPA.
-Every page and API (except `/api/health` and the login endpoints) requires a
-session cookie. On first launch the app asks you to create an **admin**
-account. Admins can add more users under **Settings → App Users**. **Managers**
-and **Readers** can open Cycles, Projects, and Analytics but cannot open or
-change Settings; Managers can additionally run refreshes, Readers cannot.
+Every page and API (except `/api/health` and the sign-in endpoints) requires a
+session cookie. People sign in with their **Google** account; only verified
+accounts on the allowed Google Workspace domain (`peoplebox.ai` by default) get
+in, and everyone starts as a **Reader**. The **owner**, named by
+`EE_OWNER_EMAIL`, is always an admin and cannot be removed or demoted. Admins
+can give others a role under **Settings → App Users**. **Managers** and
+**Readers** can open Cycles, Projects, and Analytics but cannot open or change
+Settings; Managers can additionally run refreshes, Readers cannot. There are no
+passwords: the old username/password accounts are removed on upgrade.
+
+### Setting up Google sign-in
+
+1. In Google Cloud Console → *APIs & Services* → *OAuth consent screen*, make an
+   **Internal** app for the Workspace (so only its accounts can use it).
+2. *Credentials* → *Create credentials* → *OAuth client ID* → **Web
+   application**. Add an authorised redirect URI of
+   `<app address>/api/auth/google/callback`, e.g.
+   `https://ee.example.com/api/auth/google/callback`, and for local work
+   `http://localhost:5173/api/auth/google/callback` (Vite) or
+   `http://localhost:8000/api/auth/google/callback`.
+3. Set, in `backend/.env` or the environment:
+
+   ```sh
+   EE_GOOGLE_CLIENT_ID="…apps.googleusercontent.com"
+   EE_GOOGLE_CLIENT_SECRET="…"
+   EE_OWNER_EMAIL="you@peoplebox.ai"
+   EE_PUBLIC_URL="https://ee.example.com"   # or http://localhost:5173 under Vite
+   # EE_GOOGLE_ALLOWED_DOMAIN="peoplebox.ai" (the default)
+   ```
+
+   `EE_PUBLIC_URL` must match the redirect URI's origin. Set it on a hosted
+   deployment: behind an HTTPS proxy the server sees `http://` addresses, and
+   Google refuses a redirect URI that doesn't match. Set `EE_SESSION_SECURE=true`
+   there too. Left empty, the app uses the address the request came in on, which
+   is fine locally.
 
 ## Repository layout
 
@@ -143,7 +173,7 @@ engineering-efficiency/
 │   ├── app/
 │   │   ├── main.py           # FastAPI app + SPA hosting
 │   │   ├── config.py         # settings (EE_* env vars)
-│   │   ├── auth.py           # password hashing + signed session cookies
+│   │   ├── auth.py           # Google sign-in, roles + signed session cookies
 │   │   ├── app_settings.py   # working timezone / cutoff preferences
 │   │   ├── database.py       # engine / sessions / cross-dialect migrations
 │   │   ├── models.py         # User, LinearConfig, Team, Issue, Cycle, Project, ...
@@ -201,8 +231,8 @@ pnpm dev
 ```
 
 Open <http://localhost:5173>. Vite proxies `/api/*` to the backend on `:8000`.
-The first visit asks you to create a username and password; after that every
-page and API call requires that login.
+Set `EE_PUBLIC_URL="http://localhost:5173"` so Google returns to Vite, then
+**Sign in with Google**.
 
 ## Running as a single server (production-style)
 
@@ -213,7 +243,7 @@ cd ../backend && uv sync && uv run uvicorn app.main:app --port 8000
 
 Open <http://localhost:8000>. FastAPI serves the built SPA from
 `frontend/dist`, with a fallback to `index.html` for client-side routes.
-Create an account on first launch if one does not already exist.
+Sign in with Google (see *Setting up Google sign-in*).
 
 ## Running with Docker
 
@@ -241,12 +271,13 @@ mounted at `/data`.
 
 ## Using the app
 
-1. Open the app and **create an admin account** (first launch) or **sign in**.
-   The password is stored only in the local SQLite database as a hash. Import /
-   export never includes accounts. Under **Settings → App Users**, an admin
-   can add more people as **Admin** (full access), **Manager** (Cycles,
-   Projects, and Analytics, can run refreshes), or **Reader** (Cycles,
-   Projects, and Analytics only).
+1. Open the app and **Sign in with Google** using your Workspace account. The
+   owner (`EE_OWNER_EMAIL`) is an admin from the first sign-in; everyone else
+   starts as a reader. Import / export never includes accounts. Under
+   **Settings → App Users**, an admin can make people **Admin** (full
+   access), **Manager** (Cycles, Projects, and Analytics, can run refreshes),
+   or **Reader** (Cycles, Projects, and Analytics only), including people who
+   have not signed in yet. Removing someone only clears their role.
 2. Create a Linear **personal API key**: Linear → *Settings* → *Security & access*
    → *Personal API keys*.
 3. Open **Settings**, pick **Linear Setup** in the side panel, paste the key,
@@ -371,15 +402,15 @@ mounted at `/data`.
 | Method | Path                        | Description                                  |
 | ------ | --------------------------- | -------------------------------------------- |
 | GET    | `/api/health`               | Liveness check (unauthenticated)             |
-| GET    | `/api/auth/status`          | Whether setup or a login is required         |
-| POST   | `/api/auth/setup`           | Create the first account (only when none exist) |
-| POST   | `/api/auth/login`           | Sign in and set the session cookie           |
+| GET    | `/api/auth/status`          | Signed-in email and role; whether Google sign-in is set up |
+| GET    | `/api/auth/google/start`    | Redirect to Google's account picker          |
+| GET    | `/api/auth/google/callback` | Google returns here; sets the session cookie |
 | POST   | `/api/auth/logout`          | Clear the session cookie                     |
-| GET    | `/api/auth/me`              | The signed-in username and role              |
-| GET    | `/api/users`                | List local accounts (admin)                  |
-| POST   | `/api/users`                | Create an account (admin)                    |
-| PATCH  | `/api/users/{id}`           | Change a role or password (admin)            |
-| DELETE | `/api/users/{id}`           | Delete an account (admin; not self / last admin) |
+| GET    | `/api/auth/me`              | The signed-in email and role                 |
+| GET    | `/api/users`                | List accounts (admin)                        |
+| POST   | `/api/users`                | Give an email a role before first sign-in (admin) |
+| PATCH  | `/api/users/{id}`           | Change a role (admin; not the owner)         |
+| DELETE | `/api/users/{id}`           | Remove an account (admin; not self / owner / last admin) |
 | GET    | `/api/config`               | Current Linear connection status             |
 | PUT    | `/api/config`               | Save + validate a Linear API key             |
 | POST   | `/api/config/test`          | Re-test the saved connection                 |
@@ -426,8 +457,9 @@ or Postgres. The SQLite file lives at `backend/data/engineering_efficiency.db`
 columns; legacy SQLite databases are also migrated up to schema version **5**.
 Tables:
 
-- `users` — local login accounts (username, password hash, `admin`, `manager`
-  or `reader` role). The first account is an admin. Not included in export.
+- `users` — people who signed in with Google (or were given a role first): the
+  email (in the `username` column), and an `admin`, `manager` or `reader`
+  role. The owner is seeded from `EE_OWNER_EMAIL`. Not included in export.
 - `linear_config` — the saved API key and resolved viewer/org info (singleton).
   Not included in export.
 - `app_settings` — the working timezone and end-of-day cutoff used by the metrics
@@ -540,6 +572,5 @@ including the cycle start/end date pickers.
   to Linear.
 - **Import / Export** shares the local SQLite snapshot, not a live Linear
   connection. Downloads are a zip containing JSON; import accepts that zip or
-  a plain `.json` file. The Linear API key and login account are never written
-  into the file; the importer keeps whatever key and password they already
-  saved. Exports that do not match schema version 5 are rejected.
+  a plain `.json` file. The Linear API key and accounts are never written
+  into the file; the importer keeps whatever key and accounts it already has. Exports that do not match schema version 5 are rejected.

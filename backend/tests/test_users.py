@@ -9,10 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
-from tests.auth_helpers import TEST_PASSWORD, TEST_USERNAME, authenticate
-
-READER_PASSWORD = "reader-password"
-MANAGER_PASSWORD = "manager-password"
+from tests.auth_helpers import TEST_EMAIL, authenticate, sign_in
 
 
 def _make_client() -> TestClient:
@@ -36,24 +33,16 @@ def _make_client() -> TestClient:
     return TestClient(app)
 
 
-def _login_as_reader(client: TestClient) -> dict:
-    return _create_and_login(
-        client, username="reader", password=READER_PASSWORD, role="reader"
-    )
+def _login_as_reader(client: TestClient) -> None:
+    client.post("/api/auth/logout")
+    sign_in(client, "reader@peoplebox.ai")
 
 
-def _create_and_login(client: TestClient, *, username: str, password: str, role: str) -> dict:
-    created = client.post(
-        "/api/users",
-        json={"username": username, "password": password, "role": role},
-    )
+def _create_and_login(client: TestClient, *, email: str, role: str) -> dict:
+    created = client.post("/api/users", json={"email": email, "role": role})
     assert created.status_code == 201, created.text
     client.post("/api/auth/logout")
-    login = client.post(
-        "/api/auth/login",
-        json={"username": username, "password": password},
-    )
-    assert login.status_code == 200, login.text
+    assert sign_in(client, email).status_code == 303
     return created.json()
 
 
@@ -61,19 +50,16 @@ def test_admin_can_create_list_update_and_delete_users() -> None:
     client = _make_client()
     try:
         authenticate(client)
-        created = client.post(
-            "/api/users",
-            json={"username": "Pat", "password": READER_PASSWORD, "role": "reader"},
-        )
+        created = client.post("/api/users", json={"email": "Pat@peoplebox.ai", "role": "reader"})
         assert created.status_code == 201
-        assert created.json()["username"] == "pat"
+        assert created.json()["email"] == "pat@peoplebox.ai"
         assert created.json()["role"] == "reader"
         user_id = created.json()["id"]
 
         listed = client.get("/api/users")
         assert listed.status_code == 200
-        names = {row["username"] for row in listed.json()}
-        assert names == {TEST_USERNAME, "pat"}
+        emails = {row["email"] for row in listed.json()}
+        assert emails == {TEST_EMAIL, "pat@peoplebox.ai"}
 
         promoted = client.patch(f"/api/users/{user_id}", json={"role": "admin"})
         assert promoted.status_code == 200
@@ -81,8 +67,19 @@ def test_admin_can_create_list_update_and_delete_users() -> None:
 
         deleted = client.delete(f"/api/users/{user_id}")
         assert deleted.status_code == 204
-        remaining = {row["username"] for row in client.get("/api/users").json()}
-        assert remaining == {TEST_USERNAME}
+        remaining = {row["email"] for row in client.get("/api/users").json()}
+        assert remaining == {TEST_EMAIL}
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_only_the_allowed_domain_can_be_added() -> None:
+    client = _make_client()
+    try:
+        authenticate(client)
+        outside = client.post("/api/users", json={"email": "pat@gmail.com", "role": "reader"})
+        assert outside.status_code == 400
+        assert client.post("/api/users", json={"email": "not an email"}).status_code == 422
     finally:
         app.dependency_overrides.clear()
 
@@ -120,8 +117,7 @@ def test_reader_cannot_access_settings() -> None:
         assert client.post("/api/teams/1/refresh").status_code == 403
         assert client.post("/api/teams/1/projects/refresh").status_code == 403
         assert client.post(
-            "/api/users",
-            json={"username": "other", "password": READER_PASSWORD, "role": "reader"},
+            "/api/users", json={"email": "other@peoplebox.ai", "role": "reader"}
         ).status_code == 403
     finally:
         app.dependency_overrides.clear()
@@ -131,9 +127,7 @@ def test_manager_can_refresh_but_not_access_settings() -> None:
     client = _make_client()
     try:
         authenticate(client)
-        _create_and_login(
-            client, username="manager", password=MANAGER_PASSWORD, role="manager"
-        )
+        _create_and_login(client, email="manager@peoplebox.ai", role="manager")
 
         status = client.get("/api/auth/status")
         assert status.json()["role"] == "manager"
@@ -155,17 +149,12 @@ def test_manager_role_round_trips_through_user_api() -> None:
     client = _make_client()
     try:
         authenticate(client)
-        created = _create_and_login(
-            client, username="mgr", password=MANAGER_PASSWORD, role="manager"
-        )
+        created = _create_and_login(client, email="mgr@peoplebox.ai", role="manager")
         assert created["role"] == "manager"
 
-        # Log back in as the admin to demote the manager to reader.
+        # Sign back in as the admin to demote the manager to reader.
         client.post("/api/auth/logout")
-        client.post(
-            "/api/auth/login",
-            json={"username": TEST_USERNAME, "password": TEST_PASSWORD},
-        )
+        sign_in(client, TEST_EMAIL)
         updated = client.patch(f"/api/users/{created['id']}", json={"role": "reader"})
         assert updated.status_code == 200
         assert updated.json()["role"] == "reader"
@@ -173,14 +162,11 @@ def test_manager_role_round_trips_through_user_api() -> None:
         app.dependency_overrides.clear()
 
 
-def test_duplicate_username_is_rejected() -> None:
+def test_duplicate_email_is_rejected() -> None:
     client = _make_client()
     try:
         authenticate(client)
-        response = client.post(
-            "/api/users",
-            json={"username": TEST_USERNAME, "password": READER_PASSWORD, "role": "reader"},
-        )
+        response = client.post("/api/users", json={"email": TEST_EMAIL, "role": "reader"})
         assert response.status_code == 400
     finally:
         app.dependency_overrides.clear()

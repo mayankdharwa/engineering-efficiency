@@ -324,3 +324,29 @@ def test_postgres_adhoc_flag_default_is_native() -> None:
         )
     )
     assert ddl == "is_adhoc BOOLEAN DEFAULT false NOT NULL"
+
+
+def test_password_accounts_are_dropped_and_google_accounts_kept() -> None:
+    from sqlalchemy import create_engine
+
+    from app.database import _drop_password_accounts
+
+    engine = create_engine("sqlite://", future=True)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR(64) UNIQUE, "
+                "password_hash VARCHAR(255) NOT NULL, role VARCHAR(16))"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO users (username, password_hash, role) VALUES "
+                "('mayank', 'pbkdf2_sha256$x', 'admin'), ('ada@peoplebox.ai', '', 'reader')"
+            )
+        )
+    _drop_password_accounts(engine)
+    _drop_password_accounts(engine)  # runs on every start; must be idempotent
+    with engine.connect() as connection:
+        rows = connection.execute(text("SELECT username FROM users")).scalars().all()
+    assert rows == ["ada@peoplebox.ai"]

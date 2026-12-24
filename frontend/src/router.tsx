@@ -25,6 +25,9 @@ const rootRoute = createRootRoute({
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
+  // ``error`` is a short reason code from the Google callback (never personal data).
+  validateSearch: (search: Record<string, unknown>): { error?: string } =>
+    typeof search.error === 'string' ? { error: search.error } : {},
   beforeLoad: async () => {
     const status = await api.getAuthStatus()
     if (status.authenticated) {
