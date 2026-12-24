@@ -38,28 +38,35 @@ def _login_as_reader(client: TestClient) -> None:
     sign_in(client, "reader@peoplebox.ai")
 
 
-def _create_and_login(client: TestClient, *, email: str, role: str) -> dict:
-    created = client.post("/api/users", json={"email": email, "role": role})
-    assert created.status_code == 201, created.text
+def _signed_up(client: TestClient, email: str) -> int:
+    """Sign ``email`` in once (as a reader), then return to the admin session."""
     client.post("/api/auth/logout")
     assert sign_in(client, email).status_code == 303
-    return created.json()
+    client.post("/api/auth/logout")
+    sign_in(client, TEST_EMAIL)
+    listed = {row["email"]: row for row in client.get("/api/users").json()}
+    return listed[email.lower()]["id"]
 
 
-def test_admin_can_create_list_update_and_delete_users() -> None:
+def _login_with_role(client: TestClient, *, email: str, role: str) -> int:
+    user_id = _signed_up(client, email)
+    assert client.patch(f"/api/users/{user_id}", json={"role": role}).status_code == 200
+    client.post("/api/auth/logout")
+    assert sign_in(client, email).status_code == 303
+    return user_id
+
+
+def test_admin_can_list_update_and_delete_users() -> None:
     client = _make_client()
     try:
         authenticate(client)
-        created = client.post("/api/users", json={"email": "Pat@peoplebox.ai", "role": "reader"})
-        assert created.status_code == 201
-        assert created.json()["email"] == "pat@peoplebox.ai"
-        assert created.json()["role"] == "reader"
-        user_id = created.json()["id"]
+        user_id = _signed_up(client, "Pat@peoplebox.ai")
 
         listed = client.get("/api/users")
         assert listed.status_code == 200
-        emails = {row["email"] for row in listed.json()}
-        assert emails == {TEST_EMAIL, "pat@peoplebox.ai"}
+        rows = {row["email"]: row for row in listed.json()}
+        assert set(rows) == {TEST_EMAIL, "pat@peoplebox.ai"}
+        assert rows["pat@peoplebox.ai"]["role"] == "reader"
 
         promoted = client.patch(f"/api/users/{user_id}", json={"role": "admin"})
         assert promoted.status_code == 200
@@ -73,13 +80,13 @@ def test_admin_can_create_list_update_and_delete_users() -> None:
         app.dependency_overrides.clear()
 
 
-def test_only_the_allowed_domain_can_be_added() -> None:
+def test_users_cannot_be_added_by_hand() -> None:
     client = _make_client()
     try:
         authenticate(client)
-        outside = client.post("/api/users", json={"email": "pat@gmail.com", "role": "reader"})
-        assert outside.status_code == 400
-        assert client.post("/api/users", json={"email": "not an email"}).status_code == 422
+        response = client.post("/api/users", json={"email": "pat@peoplebox.ai", "role": "admin"})
+        assert response.status_code == 405
+        assert {row["email"] for row in client.get("/api/users").json()} == {TEST_EMAIL}
     finally:
         app.dependency_overrides.clear()
 
@@ -116,9 +123,7 @@ def test_reader_cannot_access_settings() -> None:
         assert client.post("/api/teams/import").status_code == 403
         assert client.post("/api/teams/1/refresh").status_code == 403
         assert client.post("/api/teams/1/projects/refresh").status_code == 403
-        assert client.post(
-            "/api/users", json={"email": "other@peoplebox.ai", "role": "reader"}
-        ).status_code == 403
+        assert client.patch("/api/users/1", json={"role": "admin"}).status_code == 403
     finally:
         app.dependency_overrides.clear()
 
@@ -127,7 +132,7 @@ def test_manager_can_refresh_but_not_access_settings() -> None:
     client = _make_client()
     try:
         authenticate(client)
-        _create_and_login(client, email="manager@peoplebox.ai", role="manager")
+        _login_with_role(client, email="manager@peoplebox.ai", role="manager")
 
         status = client.get("/api/auth/status")
         assert status.json()["role"] == "manager"
@@ -149,24 +154,14 @@ def test_manager_role_round_trips_through_user_api() -> None:
     client = _make_client()
     try:
         authenticate(client)
-        created = _create_and_login(client, email="mgr@peoplebox.ai", role="manager")
-        assert created["role"] == "manager"
+        user_id = _login_with_role(client, email="mgr@peoplebox.ai", role="manager")
+        assert client.get("/api/auth/me").json()["role"] == "manager"
 
         # Sign back in as the admin to demote the manager to reader.
         client.post("/api/auth/logout")
         sign_in(client, TEST_EMAIL)
-        updated = client.patch(f"/api/users/{created['id']}", json={"role": "reader"})
+        updated = client.patch(f"/api/users/{user_id}", json={"role": "reader"})
         assert updated.status_code == 200
         assert updated.json()["role"] == "reader"
-    finally:
-        app.dependency_overrides.clear()
-
-
-def test_duplicate_email_is_rejected() -> None:
-    client = _make_client()
-    try:
-        authenticate(client)
-        response = client.post("/api/users", json={"email": TEST_EMAIL, "role": "reader"})
-        assert response.status_code == 400
     finally:
         app.dependency_overrides.clear()

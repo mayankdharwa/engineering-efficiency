@@ -131,8 +131,9 @@ Every page and API (except `/api/health` and the sign-in endpoints) requires a
 session cookie. People sign in with their **Google** account; only verified
 accounts on the allowed Google Workspace domain (`peoplebox.ai` by default) get
 in, and everyone starts as a **Reader**. The **owner**, named by
-`EE_OWNER_EMAIL`, is always an admin and cannot be removed or demoted. Admins
-can give others a role under **Settings → App Users**. **Managers** and
+`EE_OWNER_EMAIL`, is always an admin and cannot be removed or demoted. People
+are listed under **Settings → App Users** after their first sign-in, where
+admins can change their role. **Managers** and
 **Readers** can open Cycles, Projects, and Analytics but cannot open or change
 Settings; Managers can additionally run refreshes, Readers cannot. There are no
 passwords: the old username/password accounts are removed on upgrade.
@@ -276,8 +277,9 @@ mounted at `/data`.
    starts as a reader. Import / export never includes accounts. Under
    **Settings → App Users**, an admin can make people **Admin** (full
    access), **Manager** (Cycles, Projects, and Analytics, can run refreshes),
-   or **Reader** (Cycles, Projects, and Analytics only), including people who
-   have not signed in yet. Removing someone only clears their role.
+   or **Reader** (Cycles, Projects, and Analytics only). People appear there
+   after their first sign-in; there is no way to add them by hand. Removing
+   someone only clears their role.
 2. Create a Linear **personal API key**: Linear → *Settings* → *Security & access*
    → *Personal API keys*.
 3. Open **Settings**, pick **Linear Setup** in the side panel, paste the key,
@@ -408,7 +410,6 @@ mounted at `/data`.
 | POST   | `/api/auth/logout`          | Clear the session cookie                     |
 | GET    | `/api/auth/me`              | The signed-in email and role                 |
 | GET    | `/api/users`                | List accounts (admin)                        |
-| POST   | `/api/users`                | Give an email a role before first sign-in (admin) |
 | PATCH  | `/api/users/{id}`           | Change a role (admin; not the owner)         |
 | DELETE | `/api/users/{id}`           | Remove an account (admin; not self / owner / last admin) |
 | GET    | `/api/config`               | Current Linear connection status             |

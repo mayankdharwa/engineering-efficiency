@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type FormEvent, useState } from 'react'
+import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -9,8 +9,6 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
@@ -42,8 +40,6 @@ function roleLabel(role: UserRole): string {
 
 export function AppUsersPanel() {
   const queryClient = useQueryClient()
-  const [email, setEmail] = useState('')
-  const [role, setRole] = useState<UserRole>('reader')
   const [pendingDelete, setPendingDelete] = useState<UserOut | null>(null)
 
   const authQuery = useQuery({ queryKey: queryKeys.auth, queryFn: api.getAuthStatus })
@@ -53,16 +49,6 @@ export function AppUsersPanel() {
   const domain = authQuery.data?.allowed_domain ?? 'peoplebox.ai'
   const adminCount = users.filter((user) => user.role === 'admin').length
   const hasOwner = users.some((user) => user.owner)
-
-  const createMutation = useMutation({
-    mutationFn: api.createUser,
-    onSuccess: (created) => {
-      notifySuccess(`Added ${created.email}.`)
-      setEmail('')
-      setRole('reader')
-      queryClient.invalidateQueries({ queryKey: queryKeys.users })
-    },
-  })
 
   const updateMutation = useMutation({
     mutationFn: ({ userId, nextRole }: { userId: number; nextRole: UserRole }) =>
@@ -84,55 +70,18 @@ export function AppUsersPanel() {
     },
   })
 
-  const onCreate = (event: FormEvent) => {
-    event.preventDefault()
-    createMutation.mutate({ email, role })
-  }
-
   return (
     <Card>
       <CardHeader className="border-b">
         <CardTitle>App Users</CardTitle>
         <CardDescription>
-          Anyone with a @{domain} Google account can sign in and starts as a reader. Add
-          someone here to give them a role before their first sign-in. Admins can open
+          Anyone with a @{domain} Google account can sign in and starts as a reader. People
+          appear here after their first sign-in; change their role below. Admins can open
           Settings; managers can also run Linear refreshes. The owner is set in the server
           config and is always an admin.
         </CardDescription>
       </CardHeader>
-      <CardContent className="gap-6">
-        <form
-          className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,12rem)_auto]"
-          onSubmit={onCreate}
-        >
-          <div className="flex min-w-0 flex-col gap-2 xl:col-span-2">
-            <Label htmlFor="new-user-email">Email</Label>
-            <Input
-              id="new-user-email"
-              name="email"
-              type="email"
-              autoComplete="off"
-              placeholder={`name@${domain}`}
-              required
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-            />
-          </div>
-          <div className="flex min-w-0 flex-col gap-2">
-            <Label htmlFor="new-user-role">Role</Label>
-            <OptionSelect
-              items={ROLES}
-              value={role}
-              onValueChange={setRole}
-              id="new-user-role"
-              className="h-9 !w-full min-w-0"
-            />
-          </div>
-          <Button type="submit" className="h-9" disabled={createMutation.isPending}>
-            {createMutation.isPending ? 'Adding…' : 'Add user'}
-          </Button>
-        </form>
-
+      <CardContent>
         <QueryPanelBody
           isLoading={usersQuery.isLoading}
           isError={usersQuery.isError}

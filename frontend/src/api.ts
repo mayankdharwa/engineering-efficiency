@@ -84,11 +84,6 @@ export const api = {
   getAuthStatus: () => request<AuthStatusOut>('/auth/status'),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
   listUsers: () => request<UserOut[]>('/users'),
-  createUser: (payload: { email: string; role: UserRole }) =>
-    request<UserOut>('/users', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
   updateUser: (userId: number, payload: { role?: UserRole }) =>
     request<UserOut>(`/users/${userId}`, {
       method: 'PATCH',

@@ -12,10 +12,9 @@ from ..auth import (
     require_admin,
     user_to_out,
 )
-from ..config import settings
 from ..database import get_db
 from ..models import User, UserRole
-from ..schemas import UserCreateIn, UserOut, UserUpdateIn
+from ..schemas import UserOut, UserUpdateIn
 
 router = APIRouter(prefix="/users", tags=["users"], dependencies=[Depends(require_admin)])
 
@@ -31,22 +30,6 @@ def _user_or_404(db: Session, user_id: int) -> User:
 def list_users(db: Session = Depends(get_db)) -> list[UserOut]:
     rows = db.scalars(select(User).order_by(User.email)).all()
     return [user_to_out(row) for row in rows]
-
-
-@router.post("", response_model=UserOut, status_code=201)
-def create_user(payload: UserCreateIn, db: Session = Depends(get_db)) -> UserOut:
-    """Give someone a role before they first sign in with Google."""
-    domain = settings.google_allowed_domain
-    if not payload.email.endswith(f"@{domain}"):
-        raise HTTPException(status_code=400, detail=f"Only @{domain} accounts can sign in.")
-    existing = db.scalar(select(User).where(User.email == payload.email))
-    if existing is not None:
-        raise HTTPException(status_code=400, detail=f"{payload.email} is already listed.")
-    user = User(email=payload.email, role=payload.role)
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    return user_to_out(user)
 
 
 @router.patch("/{user_id}", response_model=UserOut)

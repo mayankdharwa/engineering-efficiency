@@ -35,13 +35,6 @@ class ConnectionTestOut(BaseModel):
 UserRoleName = Literal["admin", "manager", "reader"]
 
 
-def normalize_email(value: str) -> str:
-    email = value.strip().lower()
-    if not email or any(ch.isspace() for ch in email) or email.count("@") != 1:
-        raise ValueError("Enter an email address.")
-    return email
-
-
 class AuthStatusOut(BaseModel):
     authenticated: bool
     google_configured: bool
@@ -57,18 +50,6 @@ class UserOut(BaseModel):
     role: UserRoleName
     # Set by EE_OWNER_EMAIL: always admin, cannot be removed or demoted.
     owner: bool = False
-
-
-class UserCreateIn(BaseModel):
-    """Add someone ahead of their first sign-in, to give them a role."""
-
-    email: str = Field(min_length=3, max_length=255)
-    role: UserRoleName = "reader"
-
-    @field_validator("email")
-    @classmethod
-    def normalize_email_field(cls, value: str) -> str:
-        return normalize_email(value)
 
 
 class UserUpdateIn(BaseModel):
