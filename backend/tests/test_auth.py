@@ -232,8 +232,13 @@ def test_owner_is_admin_and_cannot_be_removed_or_demoted() -> None:
                 db.commit()
             assert client.get("/api/users").status_code == 200
 
-            other = client.post("/api/users", json={"email": "bo@peoplebox.ai", "role": "admin"})
-            assert other.status_code == 201
+            # Another admin, promoted by the owner after their first sign-in.
+            client.post("/api/auth/logout")
+            sign_in(client, "bo@peoplebox.ai")
+            client.post("/api/auth/logout")
+            sign_in(client, owner, owner=True)
+            bo = {row["email"]: row for row in client.get("/api/users").json()}["bo@peoplebox.ai"]
+            assert client.patch(f"/api/users/{bo['id']}", json={"role": "admin"}).status_code == 200
             client.post("/api/auth/logout")
             sign_in(client, "bo@peoplebox.ai")
             assert client.get("/api/auth/me").json()["role"] == "admin"
