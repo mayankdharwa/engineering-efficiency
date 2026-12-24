@@ -35,52 +35,44 @@ class ConnectionTestOut(BaseModel):
 UserRoleName = Literal["admin", "manager", "reader"]
 
 
-def normalize_username(value: str) -> str:
-    username = value.strip()
-    if not username:
-        raise ValueError("Username is required.")
-    if any(ch.isspace() for ch in username):
-        raise ValueError("Username cannot contain spaces.")
-    return username.lower()
-
-
-class AuthCredentialsIn(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
-    password: str = Field(min_length=8, max_length=128)
-
-    @field_validator("username")
-    @classmethod
-    def normalize_username_field(cls, value: str) -> str:
-        return normalize_username(value)
+def normalize_email(value: str) -> str:
+    email = value.strip().lower()
+    if not email or any(ch.isspace() for ch in email) or email.count("@") != 1:
+        raise ValueError("Enter an email address.")
+    return email
 
 
 class AuthStatusOut(BaseModel):
     authenticated: bool
-    setup_required: bool
-    username: str | None = None
+    google_configured: bool
+    allowed_domain: str
+    email: str | None = None
     role: UserRoleName | None = None
+    owner: bool = False
 
 
 class UserOut(BaseModel):
     id: int
-    username: str
+    email: str
     role: UserRoleName
+    # Set by EE_OWNER_EMAIL: always admin, cannot be removed or demoted.
+    owner: bool = False
 
 
 class UserCreateIn(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
-    password: str = Field(min_length=8, max_length=128)
+    """Add someone ahead of their first sign-in, to give them a role."""
+
+    email: str = Field(min_length=3, max_length=255)
     role: UserRoleName = "reader"
 
-    @field_validator("username")
+    @field_validator("email")
     @classmethod
-    def normalize_username_field(cls, value: str) -> str:
-        return normalize_username(value)
+    def normalize_email_field(cls, value: str) -> str:
+        return normalize_email(value)
 
 
 class UserUpdateIn(BaseModel):
     role: UserRoleName | None = None
-    password: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class AppSettingsOut(BaseModel):

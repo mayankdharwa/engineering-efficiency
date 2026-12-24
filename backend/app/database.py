@@ -171,6 +171,7 @@ def init_db() -> None:
     _add_missing_columns()
     _migrate_member_roles_to_groups()
     _migrate_to_cycle_memberships()
+    _drop_password_accounts()
     _set_schema_version(engine, CURRENT_SCHEMA_VERSION)
 
 
@@ -677,6 +678,23 @@ def _add_user_role_column(target_engine: Engine | None = None) -> None:
                 "ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'admin'"
             )
         )
+
+
+def _drop_password_accounts(target_engine: Engine | None = None) -> None:
+    """Remove the old username/password accounts; sign-in is Google only now.
+
+    Google accounts are stored by email, so any user without an ``@`` is a
+    leftover password account that can no longer sign in. On Postgres the
+    column is also widened from 64 characters to fit long emails.
+    """
+    add_engine = target_engine or engine
+    inspector = inspect(add_engine)
+    if "users" not in inspector.get_table_names():
+        return
+    with add_engine.begin() as connection:
+        connection.execute(text("DELETE FROM users WHERE username NOT LIKE '%@%'"))
+        if add_engine.dialect.name == "postgresql":
+            connection.execute(text("ALTER TABLE users ALTER COLUMN username TYPE VARCHAR(255)"))
 
 
 def _add_project_excluded_column(target_engine: Engine | None = None) -> None:

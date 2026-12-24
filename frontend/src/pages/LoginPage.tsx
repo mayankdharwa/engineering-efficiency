@@ -1,7 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
-import { type FormEvent, useState } from 'react'
-import { Button } from '@/components/ui/button'
+import { useQuery } from '@tanstack/react-query'
+import { getRouteApi } from '@tanstack/react-router'
+import { buttonVariants } from '@/components/ui/button'
 import {
   Card,
   CardContent,
@@ -9,38 +8,53 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { api } from '../api'
+import { cn } from 'cn'
+import { api, GOOGLE_SIGN_IN_URL } from '../api'
 import { queryKeys } from '../lib/queryKeys'
 
+const route = getRouteApi('/login')
+
+/** What went wrong, from the reason code the Google callback sends back. */
+function signInError(code: string | undefined, domain: string): string | null {
+  if (!code) return null
+  if (code === 'domain') return `That isn't a @${domain} account. Pick your work account.`
+  if (code === 'unverified') return 'That Google account has no verified email address.'
+  if (code === 'cancelled') return 'Sign-in was cancelled.'
+  if (code === 'expired') return 'The sign-in took too long or was started elsewhere. Try again.'
+  if (code === 'not_configured') return 'Google sign-in is not set up on this server yet.'
+  if (code === 'google_unreachable') return 'Could not reach Google. Try again.'
+  return 'Google did not accept the sign-in. Try again.'
+}
+
+function GoogleMark() {
+  return (
+    <svg viewBox="0 0 48 48" className="size-4" aria-hidden="true">
+      <path
+        fill="#FFC107"
+        d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"
+      />
+      <path
+        fill="#FF3D00"
+        d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"
+      />
+      <path
+        fill="#4CAF50"
+        d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"
+      />
+      <path
+        fill="#1976D2"
+        d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.2-.1-2.3-.4-3.5z"
+      />
+    </svg>
+  )
+}
+
 export function LoginPage() {
-  const navigate = useNavigate()
-  const queryClient = useQueryClient()
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-
-  const statusQuery = useQuery({
-    queryKey: queryKeys.auth,
-    queryFn: api.getAuthStatus,
-  })
-  const setupRequired = statusQuery.data?.setup_required ?? false
-
-  const mutation = useMutation({
-    mutationFn: ({ name, secret }: { name: string; secret: string }) =>
-      setupRequired ? api.setupAccount(name, secret) : api.login(name, secret),
-    // The form renders the failure inline; don't also raise a toast.
-    meta: { suppressErrorToast: true },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.auth })
-      await navigate({ to: '/cycles', replace: true })
-    },
-  })
-
-  const onSubmit = (event: FormEvent) => {
-    event.preventDefault()
-    mutation.mutate({ name: username, secret: password })
-  }
+  const { error } = route.useSearch()
+  const statusQuery = useQuery({ queryKey: queryKeys.auth, queryFn: api.getAuthStatus })
+  const domain = statusQuery.data?.allowed_domain ?? 'peoplebox.ai'
+  const configured = statusQuery.data?.google_configured ?? true
+  const message = signInError(configured ? error : 'not_configured', domain)
 
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center bg-background px-4">
@@ -50,69 +64,29 @@ export function LoginPage() {
       </div>
       <Card className="w-full max-w-sm">
         <CardHeader className="border-b">
-          <CardTitle>
-            {statusQuery.isLoading
-              ? 'Welcome'
-              : setupRequired
-                ? 'Create your account'
-                : 'Sign in'}
-          </CardTitle>
-          <CardDescription>
-            {statusQuery.isLoading
-              ? 'Checking whether this dashboard already has an account.'
-              : setupRequired
-                ? 'This dashboard is open until you create the first account. After that, every page and API requires a login.'
-                : 'Sign in to open the dashboard.'}
-          </CardDescription>
+          <CardTitle>Sign in</CardTitle>
+          <CardDescription>Use your @{domain} Google account.</CardDescription>
         </CardHeader>
-        <CardContent>
-          {statusQuery.isLoading ? (
-            <p className="text-sm text-muted-foreground">Checking this dashboard…</p>
+        <CardContent className="flex flex-col gap-4">
+          {message ? (
+            <p className="text-sm text-destructive" role="alert">
+              {message}
+            </p>
+          ) : null}
+          {configured ? (
+            <a
+              href={GOOGLE_SIGN_IN_URL}
+              className={cn(buttonVariants({ variant: 'outline' }), 'w-full gap-2')}
+              aria-disabled={statusQuery.isLoading}
+            >
+              <GoogleMark />
+              Sign in with Google
+            </a>
           ) : (
-            <form className="flex flex-col gap-4" onSubmit={onSubmit}>
-              <div className="space-y-2">
-                <Label htmlFor="username">Username</Label>
-                <Input
-                  id="username"
-                  name="username"
-                  autoComplete="username"
-                  autoFocus
-                  required
-                  value={username}
-                  onChange={(event) => setUsername(event.target.value)}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="password">Password</Label>
-                <Input
-                  id="password"
-                  name="password"
-                  type="password"
-                  autoComplete={setupRequired ? 'new-password' : 'current-password'}
-                  required
-                  minLength={8}
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                />
-                {setupRequired ? (
-                  <p className="text-xs text-muted-foreground">At least 8 characters.</p>
-                ) : null}
-              </div>
-              {mutation.isError ? (
-                <p className="text-sm text-destructive" role="alert">
-                  {mutation.error instanceof Error
-                    ? mutation.error.message
-                    : 'Sign in failed.'}
-                </p>
-              ) : null}
-              <Button type="submit" disabled={mutation.isPending || statusQuery.isLoading}>
-                {mutation.isPending
-                  ? 'Working…'
-                  : setupRequired
-                    ? 'Create account'
-                    : 'Sign in'}
-              </Button>
-            </form>
+            <p className="text-sm text-muted-foreground">
+              An admin needs to set EE_GOOGLE_CLIENT_ID and EE_GOOGLE_CLIENT_SECRET on the
+              server.
+            </p>
           )}
         </CardContent>
       </Card>

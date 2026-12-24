@@ -15,9 +15,9 @@ from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from .auth import require_admin, require_user
+from .auth import ensure_owner, require_admin, require_user
 from .config import settings
-from .database import init_db
+from .database import SessionLocal, init_db
 from .models import User
 from .routers import auth as auth_router
 from .routers import config as config_router
@@ -34,6 +34,8 @@ from .routers import users as users_router
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    with SessionLocal() as db:
+        ensure_owner(db)
     yield
 
 

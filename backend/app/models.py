@@ -80,14 +80,18 @@ class UserRole(StrEnum):
 
 
 class User(Base):
-    """Local dashboard account. Created on first run; not included in export."""
+    """Someone who signed in with Google (or an admin added). Not exported.
+
+    The email lives in the old ``username`` column. ``password_hash`` is left
+    over from password logins and is always empty now.
+    """
 
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    password_hash: Mapped[str] = mapped_column(String(255))
-    role: Mapped[str] = mapped_column(String(16), default=UserRole.ADMIN)
+    email: Mapped[str] = mapped_column("username", String(255), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    role: Mapped[str] = mapped_column(String(16), default=UserRole.READER)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utcnow, onupdate=utcnow

@@ -48,6 +48,27 @@ class Settings(BaseSettings):
     # Set true when the app is served over HTTPS so the session cookie is
     # marked Secure.
     session_secure: bool = False
+    # Google sign-in (OAuth client of type "Web application"). Only verified
+    # accounts on ``google_allowed_domain`` can sign in.
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_allowed_domain: str = "peoplebox.ai"
+    # The one account that is always admin and cannot be removed or demoted.
+    owner_email: str = ""
+    # The address people open the app at, e.g. https://ee.example.com (or
+    # http://localhost:5173 under ``vite dev``). Google redirects back to
+    # ``<public_url>/api/auth/google/callback``. Empty: the request's own origin.
+    public_url: str = ""
+
+    @field_validator("owner_email", "google_allowed_domain", mode="before")
+    @classmethod
+    def _lowercase(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("public_url", mode="before")
+    @classmethod
+    def _strip_trailing_slash(cls, value: object) -> object:
+        return value.strip().rstrip("/") if isinstance(value, str) else value
 
     @field_validator("database_url", mode="before")
     @classmethod

@@ -53,9 +53,9 @@ export function Layout({ children }: { children: ReactNode }) {
                 </Link>
               ) : null}
             </nav>
-            {authQuery.data?.username ? (
+            {authQuery.data?.email ? (
               <span className="hidden text-sm text-muted-foreground sm:inline">
-                {authQuery.data.username}
+                {authQuery.data.email}
               </span>
             ) : null}
             <Button

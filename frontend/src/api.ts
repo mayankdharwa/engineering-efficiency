@@ -28,12 +28,10 @@ import type {
 } from './types'
 
 const BASE = '/api'
-const PUBLIC_AUTH_PATHS = new Set([
-  '/auth/status',
-  '/auth/setup',
-  '/auth/login',
-  '/auth/logout',
-])
+const PUBLIC_AUTH_PATHS = new Set(['/auth/status', '/auth/logout'])
+
+/** Full-page navigation to Google's account picker (not a fetch). */
+export const GOOGLE_SIGN_IN_URL = `${BASE}/auth/google/start`
 
 async function readErrorDetail(response: Response): Promise<string> {
   let detail = response.statusText
@@ -84,24 +82,14 @@ function cyclePath(path: string, scope: Scope): string {
 
 export const api = {
   getAuthStatus: () => request<AuthStatusOut>('/auth/status'),
-  setupAccount: (username: string, password: string) =>
-    request<UserOut>('/auth/setup', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    }),
-  login: (username: string, password: string) =>
-    request<UserOut>('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    }),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
   listUsers: () => request<UserOut[]>('/users'),
-  createUser: (payload: { username: string; password: string; role: UserRole }) =>
+  createUser: (payload: { email: string; role: UserRole }) =>
     request<UserOut>('/users', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  updateUser: (userId: number, payload: { role?: UserRole; password?: string }) =>
+  updateUser: (userId: number, payload: { role?: UserRole }) =>
     request<UserOut>(`/users/${userId}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),

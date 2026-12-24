@@ -2,15 +2,19 @@ export type UserRole = 'admin' | 'manager' | 'reader'
 
 export interface AuthStatusOut {
   authenticated: boolean
-  setup_required: boolean
-  username: string | null
+  google_configured: boolean
+  allowed_domain: string
+  email: string | null
   role: UserRole | null
+  owner: boolean
 }
 
 export interface UserOut {
   id: number
-  username: string
+  email: string
   role: UserRole
+  /** Set in the server config (EE_OWNER_EMAIL): always admin, cannot be removed. */
+  owner: boolean
 }
 
 export interface GroupOut {
