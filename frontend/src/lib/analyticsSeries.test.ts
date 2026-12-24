@@ -134,28 +134,39 @@ describe('analytics series', () => {
       '#6fa77a',
       '#32845b',
     ]
-    const velocityStep = 0.5 / colors.length
-    colors.forEach((color, index) => {
-      const sample = 0.6 + (index + 0.5) * velocityStep
-      assert.equal(heatLevelHex(heatLevelFor(sample, 'velocity'), 'velocity'), color)
-    })
-    assert.equal(heatLevelHex(heatLevelFor(0.59, 'velocity'), 'velocity'), '#b2182b')
-    assert.equal(heatLevelHex(heatLevelFor(0.5, 'velocity'), 'velocity'), '#b2182b')
-    assert.equal(heatLevelHex(heatLevelFor(1, 'velocity'), 'velocity'), '#6fa77a')
-    assert.equal(heatLevelHex(heatLevelFor(1.1, 'velocity'), 'velocity'), '#32845b')
-    assert.equal(heatLevelHex(heatLevelFor(1.3, 'velocity'), 'velocity'), '#32845b')
+    // This cycle's spread: 0%, 63%, 81%, 92%, 117%, 125%, 143%, 150%, 194%.
+    const velocityCases: [number, string, string][] = [
+      [0, 'Under 75%', '#b2182b'],
+      [0.63, 'Under 75%', '#b2182b'],
+      [0.75, '75%–85%', '#cf5b59'],
+      [0.81, '75%–85%', '#cf5b59'],
+      [0.92, '85%–95%', '#e58b7f'],
+      [0.95, '95%–105%', '#f2c6b8'],
+      [1, '95%–105%', '#f2c6b8'],
+      [1.1, '105%–115%', '#f5ebdd'],
+      [1.17, '115%–125%', '#dce5d3'],
+      [1.25, '125%–135%', '#a9c69f'],
+      [1.43, '135%–145%', '#6fa77a'],
+      [1.45, '145% and over', '#32845b'],
+      [1.94, '145% and over', '#32845b'],
+    ]
+    for (const [value, label, color] of velocityCases) {
+      assert.equal(heatLevelFor(value, 'velocity'), label, `${value}`)
+      assert.equal(heatLevelHex(label, 'velocity'), color, `${value}`)
+    }
     assert.deepEqual(
-      colors.map((_, index) => heatLevelFor(0.6 + (index + 0.5) * velocityStep, 'velocity')),
+      memberHeatmap([], 'velocity').domain,
       [
-        'Under 65%',
-        '65%–70%',
-        '70%–75%',
-        '75%–80%',
-        '80%–90%',
-        '90%–95%',
-        '95%–100%',
-        '100%–105%',
-        '105% and over',
+        'Under 75%',
+        '75%–85%',
+        '85%–95%',
+        '95%–105%',
+        '105%–115%',
+        '115%–125%',
+        '125%–135%',
+        '135%–145%',
+        '145% and over',
+        NO_DATA_LEVEL,
       ],
     )
 

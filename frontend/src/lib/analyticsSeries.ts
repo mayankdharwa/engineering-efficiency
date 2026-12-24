@@ -174,9 +174,9 @@ export function memberAnalyticsChart(
 export const NO_DATA_LEVEL = 'No data'
 
 /**
- * Nine steps from dark red to dark green. The span from the metric's floor to
- * its ceiling is split into equal bands. Anything under the floor stays on the
- * first band, and the ceiling or more stays on the last.
+ * Nine steps from dark red to dark green. Each metric sets the band edges;
+ * anything under the first edge takes the first color, and the last edge or
+ * more takes the last.
  */
 const HEAT_COLORS = [
   '#b2182b',
@@ -190,18 +190,21 @@ const HEAT_COLORS = [
   '#32845b',
 ] as const
 
-/** Velocity runs from 60% to 110%. The other ratios use the full 0–100% span. */
-const HEAT_CLIP_LOW: Record<AnalyticsMetricKey, number> = {
-  velocity: 0.6,
-  bandwidth_efficiency: 0,
-  planning_efficiency: 0,
+/** Upper edges of the first eight bands; the ninth band is everything above. */
+type HeatEdges = readonly number[]
+
+/** Splits `low`–`high` into equal bands, one per color. */
+function evenHeatEdges(low: number, high: number): HeatEdges {
+  const step = (high - low) / HEAT_COLORS.length
+  return HEAT_COLORS.slice(1).map((_, index) => low + (index + 1) * step)
 }
 
-const HEAT_CLIP_HIGH: Record<AnalyticsMetricKey, number> = {
-  velocity: 1.1,
-  bandwidth_efficiency: 1,
-  planning_efficiency: 1,
-}
+/**
+ * Velocity bands are 10 points wide, under 75% up to 145% and over. On pace
+ * (95–105%) takes the palest red, so only beating the expected amount turns
+ * neutral and then green.
+ */
+const VELOCITY_HEAT_EDGES: HeatEdges = [0.75, 0.85, 0.95, 1.05, 1.15, 1.25, 1.35, 1.45]
 
 interface HeatBin {
   label: string
@@ -215,14 +218,14 @@ interface HeatScale {
   range: string[]
 }
 
-function heatScale(clipLow: number, clipHigh: number): HeatScale {
-  const step = (clipHigh - clipLow) / HEAT_COLORS.length
+function heatScale(edges: HeatEdges): HeatScale {
+  const widths = edges.slice(1).map((edge, index) => edge - edges[index])
   // A 5-point grid collapses once a band is narrower than 5 points.
-  const snap = step * 100 >= 5 ? 5 : 1
+  const snap = Math.min(...widths) * 100 >= 5 ? 5 : 1
   const bins = HEAT_COLORS.map((color, index) => {
-    const upper = clipLow + (index + 1) * step
-    const lower = clipLow + index * step
     const last = index === HEAT_COLORS.length - 1
+    const lower = edges[index - 1]
+    const upper = edges[index]
     return {
       label: last
         ? `${formatHeatPercent(lower, snap)} and over`
@@ -241,15 +244,10 @@ function heatScale(clipLow: number, clipHigh: number): HeatScale {
 }
 
 const HEAT_SCALES: Record<AnalyticsMetricKey, HeatScale> = {
-  velocity: heatScale(HEAT_CLIP_LOW.velocity, HEAT_CLIP_HIGH.velocity),
-  bandwidth_efficiency: heatScale(
-    HEAT_CLIP_LOW.bandwidth_efficiency,
-    HEAT_CLIP_HIGH.bandwidth_efficiency,
-  ),
-  planning_efficiency: heatScale(
-    HEAT_CLIP_LOW.planning_efficiency,
-    HEAT_CLIP_HIGH.planning_efficiency,
-  ),
+  velocity: heatScale(VELOCITY_HEAT_EDGES),
+  // The other ratios use the full 0–100% span.
+  bandwidth_efficiency: heatScale(evenHeatEdges(0, 1)),
+  planning_efficiency: heatScale(evenHeatEdges(0, 1)),
 }
 
 /** Legend text only. Bin edges stay exact; the printed percent snaps to `snap`. */
