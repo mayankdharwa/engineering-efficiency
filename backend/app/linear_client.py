@@ -207,18 +207,19 @@ _PROJECT_ISSUE_FIELDS = """
         parent { id }
 """
 
-TEAM_PROJECT_ISSUES_QUERY = f"""
-query TeamProjectIssues($teamId: String!, $after: String, $filter: IssueFilter) {{
-  team(id: $teamId) {{
-    issues(first: 100, after: $after, filter: $filter) {{
-      nodes {{
+ISSUES_ON_PROJECTS_QUERY = f"""
+query IssuesOnProjects($after: String, $filter: IssueFilter) {{
+  issues(first: 100, after: $after, filter: $filter) {{
+    nodes {{
 {_PROJECT_ISSUE_FIELDS}
-      }}
-      pageInfo {{ hasNextPage endCursor }}
     }}
+    pageInfo {{ hasNextPage endCursor }}
   }}
 }}
 """
+
+# Project ids sent in one ``IssuesOnProjects`` filter.
+PROJECT_ID_CHUNK = 50
 
 PROJECT_ISSUES_QUERY = f"""
 query ProjectIssues($projectId: String!, $after: String) {{
@@ -496,26 +497,30 @@ class LinearClient:
                 return projects
             after = page.get("endCursor")
 
-    def team_project_issues(
-        self, team_linear_id: str, status_ids: Iterable[str]
-    ) -> list[dict[str, Any]]:
-        """Return this team's issues on projects in ``status_ids``.
+    def issues_on_projects(self, project_ids: Iterable[str]) -> list[dict[str, Any]]:
+        """Return every issue on ``project_ids``, whichever team owns it.
 
-        Issues owned by another team on the same project are not included.
-        Load those with ``project_issues``. Other project statuses are omitted
-        because a team refresh leaves their stored issues in place.
+        One workspace-wide query filtered by project replaces a request per
+        project. It keeps issues assigned to someone on another team, which
+        Linear files under that team and ``team.issues`` would drop.
         """
-        project_filter = project_status_filter(status_ids)
-        if project_filter is None:
-            return []
-        return self._issue_pages(
-            TEAM_PROJECT_ISSUES_QUERY,
-            {
-                "teamId": team_linear_id,
-                "filter": {"project": {"null": False, **project_filter}},
-            },
-            "team",
-        )
+        ids = sorted({project_id for project_id in project_ids if project_id})
+        issues: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for start in range(0, len(ids), PROJECT_ID_CHUNK):
+            chunk = ids[start : start + PROJECT_ID_CHUNK]
+            for issue in self._issue_pages(
+                ISSUES_ON_PROJECTS_QUERY,
+                {"filter": {"project": {"id": {"in": chunk}}}},
+                None,
+            ):
+                issue_id = issue.get("id")
+                if issue_id and issue_id in seen:
+                    continue
+                if issue_id:
+                    seen.add(issue_id)
+                issues.append(issue)
+        return issues
 
     def project_issues(self, project_linear_id: str) -> list[dict[str, Any]]:
         """Return every issue on a project, including other teams' issues.
@@ -529,14 +534,15 @@ class LinearClient:
         )
 
     def _issue_pages(
-        self, query: str, variables: dict[str, Any], root_key: str
+        self, query: str, variables: dict[str, Any], root_key: str | None
     ) -> list[dict[str, Any]]:
+        """Follow ``issues`` pages under ``data[root_key]``, or at the top level."""
         issues: list[dict[str, Any]] = []
         after: str | None = None
         seen_cursors: set[str] = set()
         while True:
             data = self._post(query, {**variables, "after": after})
-            root = data.get(root_key) or {}
+            root = data if root_key is None else data.get(root_key) or {}
             connection = root.get("issues") or {}
             issues.extend(connection.get("nodes") or [])
             page = connection.get("pageInfo") or {}

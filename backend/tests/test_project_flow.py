@@ -289,7 +289,7 @@ class _Client:
     def team_projects(self, team_id: str, status_ids=()) -> list[dict]:
         return [p for p in self._projects if p["status"]["id"] in set(status_ids)]
 
-    def team_project_issues(self, team_id: str, status_ids=()) -> list[dict]:
+    def issues_on_projects(self, project_ids) -> list[dict]:
         return []
 
     def project_issues(self, project_id: str) -> list[dict]:

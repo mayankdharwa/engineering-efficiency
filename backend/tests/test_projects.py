@@ -11,10 +11,11 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.linear_client import (
+    ISSUES_ON_PROJECTS_QUERY,
     PROJECT_HISTORY_QUERY,
+    PROJECT_ID_CHUNK,
     PROJECT_ISSUES_QUERY,
     PROJECT_QUERY,
-    TEAM_PROJECT_ISSUES_QUERY,
     TEAM_PROJECTS_QUERY,
     TEAM_PROJECTS_WITHOUT_HISTORY_QUERY,
     LinearClient,
@@ -98,8 +99,16 @@ class _FakeProjectClient:
             if (project.get("status") or {}).get("id") in ids
         ]
 
-    def team_project_issues(self, team_id: str, status_ids=()) -> list[dict]:
-        return self._issues
+    def project_issues(self, project_id: str) -> list[dict]:
+        return [
+            issue
+            for issue in self._issues
+            if (issue.get("project") or {}).get("id") == project_id
+        ]
+
+    def issues_on_projects(self, project_ids) -> list[dict]:
+        self.issue_requests = getattr(self, "issue_requests", []) + [sorted(project_ids)]
+        return [issue for pid in project_ids for issue in self.project_issues(pid)]
 
 
 def _session() -> Session:
@@ -358,26 +367,27 @@ def test_sync_skips_archived_projects() -> None:
         assert [row.identifier for row in issues] == ["ENG-1"]
 
 
-def test_sync_creates_project_from_issue_only() -> None:
+def test_sync_requests_issues_for_synced_projects_in_one_call() -> None:
     with _session() as db:
         team = _add_team(db)
         client = _FakeProjectClient(
-            [],
             [
+                {"id": "p-dev", "name": "Dev", "state": "started"},
+                {"id": "p-done", "name": "Done", "state": "completed"},
+                {"id": "p-backlog", "name": "Backlog", "state": "planned"},
                 {
-                    "id": "i1",
-                    "identifier": "ENG-1",
-                    "title": "Orphan",
-                    "estimate": 1.0,
-                    "project": {"id": "p-extra", "name": "From issue"},
-                }
+                    "id": "p-gone",
+                    "name": "Archived",
+                    "state": "started",
+                    "archivedAt": "2026-01-01T00:00:00Z",
+                },
             ],
+            [],
         )
-        summary = sync_team_projects(db, client, team)
-        assert summary.projects_synced == 1
-        project = db.scalar(select(Project).where(Project.linear_id == "p-extra"))
-        assert project is not None
-        assert project.name == "From issue"
+        sync_team_projects(db, client, team)
+        # Backlog is left alone and archived projects are dropped; the open
+        # project and the newly completed one share a single request.
+        assert client.issue_requests == [["p-dev", "p-done"]]
 
 
 def test_cost_uses_half_man_day_and_excludes_canceled() -> None:
@@ -1362,15 +1372,6 @@ def test_project_queries_filter_by_status_id() -> None:
 
     def _post(query: str, variables: dict) -> dict:
         calls.append((query, variables))
-        if query == TEAM_PROJECT_ISSUES_QUERY:
-            return {
-                "team": {
-                    "issues": {
-                        "nodes": [],
-                        "pageInfo": {"hasNextPage": False, "endCursor": None},
-                    }
-                }
-            }
         if query == PROJECT_QUERY:
             return {"project": {"id": "p1", "name": "Alpha", "state": "completed"}}
         return {
@@ -1385,10 +1386,8 @@ def test_project_queries_filter_by_status_id() -> None:
     client._post = _post  # type: ignore[method-assign]
     try:
         assert client.team_projects("team-1", []) == []
-        assert client.team_project_issues("team-1", []) == []
         client.team_projects("team-1", ["s2", "s1"])
         client.team_project_summaries("team-1")
-        client.team_project_issues("team-1", ["s1", "s2"])
         assert client.project("p1") == {"id": "p1", "name": "Alpha", "state": "completed"}
     finally:
         client.close()
@@ -1397,12 +1396,41 @@ def test_project_queries_filter_by_status_id() -> None:
     assert calls[0][1]["filter"] == {"status": {"id": {"in": ["s1", "s2"]}}}
     assert calls[1][0] == TEAM_PROJECTS_WITHOUT_HISTORY_QUERY
     assert calls[1][1]["filter"] is None
-    assert calls[2][0] == TEAM_PROJECT_ISSUES_QUERY
-    assert calls[2][1]["filter"] == {
-        "project": {
-            "null": False,
-            "status": {"id": {"in": ["s1", "s2"]}},
-        }
-    }
-    assert calls[3][0] == PROJECT_QUERY
-    assert calls[3][1]["projectId"] == "p1"
+    assert calls[2][0] == PROJECT_QUERY
+    assert calls[2][1]["projectId"] == "p1"
+
+
+def test_issues_on_projects_filters_by_project_and_pages() -> None:
+    client = LinearClient("test-key")
+    calls: list[tuple[str, dict]] = []
+    ids = [f"p{n:03}" for n in range(PROJECT_ID_CHUNK + 1)]
+
+    def _post(query: str, variables: dict) -> dict:
+        calls.append((query, variables))
+        chunk = variables["filter"]["project"]["id"]["in"]
+        if chunk[0] == ids[0] and variables.get("after") is None:
+            nodes = [{"id": "i1"}, {"id": "i2"}]
+            page = {"hasNextPage": True, "endCursor": "cursor-1"}
+        elif chunk[0] == ids[0]:
+            nodes = [{"id": "i3"}]
+            page = {"hasNextPage": False, "endCursor": None}
+        else:
+            # Repeats are dropped.
+            nodes = [{"id": "i3"}, {"id": "i4"}]
+            page = {"hasNextPage": False, "endCursor": None}
+        return {"issues": {"nodes": nodes, "pageInfo": page}}
+
+    client._post = _post  # type: ignore[method-assign]
+    try:
+        assert client.issues_on_projects([]) == []
+        issues = client.issues_on_projects(reversed(ids + [ids[0], ""]))
+    finally:
+        client.close()
+
+    assert [issue["id"] for issue in issues] == ["i1", "i2", "i3", "i4"]
+    assert {query for query, _ in calls} == {ISSUES_ON_PROJECTS_QUERY}
+    chunks = [variables["filter"]["project"]["id"]["in"] for _, variables in calls]
+    assert chunks[0] == ids[:PROJECT_ID_CHUNK]
+    assert chunks[1] == ids[:PROJECT_ID_CHUNK]
+    assert calls[1][1]["after"] == "cursor-1"
+    assert chunks[2] == ids[PROJECT_ID_CHUNK:]
