@@ -748,40 +748,23 @@ def _replace_activity(
 
 def _remote_project_issues(
     client: LinearClient,
-    team: Team,
     remote_projects: list[dict[str, Any]],
     skip_ids: set[str],
-    open_status_ids: Iterable[str],
 ) -> list[dict[str, Any]]:
-    """Issues on this team's projects, including ones owned by other teams.
+    """Issues on this team's synced projects, including other teams' issues.
 
-    ``team.issues`` only returns issues whose team is this one. Assigning an
-    issue to someone on another team moves it to that team, so it disappears
-    from this query while staying on the project. Those issues are loaded
-    from each project and merged in. Projects in ``skip_ids`` are omitted.
+    Projects in ``skip_ids`` and archived projects are omitted.
     """
-    issues = [
-        issue
-        for issue in client.team_project_issues(team.linear_id, open_status_ids)
-        if (issue.get("project") or {}).get("id") not in skip_ids
+    project_ids = [
+        project["id"]
+        for project in remote_projects
+        if project.get("id")
+        and project["id"] not in skip_ids
+        and not _is_archived(project)
     ]
-    seen = {issue.get("id") for issue in issues if issue.get("id")}
-    fetch = getattr(client, "project_issues", None)
-    if fetch is None:
-        return issues
-    for project in remote_projects:
-        if _is_archived(project):
-            continue
-        project_id = project.get("id")
-        if not project_id or project_id in skip_ids:
-            continue
-        for issue in fetch(project_id) or []:
-            issue_id = issue.get("id")
-            if not issue_id or issue_id in seen:
-                continue
-            seen.add(issue_id)
-            issues.append(issue)
-    return issues
+    if not project_ids:
+        return []
+    return client.issues_on_projects(project_ids)
 
 
 def _attach_history(client: LinearClient, remote: dict[str, Any]) -> None:
@@ -852,9 +835,7 @@ def sync_team_projects(db: Session, client: LinearClient, team: Team) -> Project
         else:
             full_ids.add(linear_id)
 
-    remote_issues = _remote_project_issues(
-        client, team, remote_projects, skip_ids, open_status_ids
-    )
+    remote_issues = _remote_project_issues(client, remote_projects, skip_ids)
     issues = [remote for remote in remote_issues if not remote.get("parent")]
 
     now = utcnow()
@@ -870,16 +851,6 @@ def sync_team_projects(db: Session, client: LinearClient, team: Team) -> Project
             _apply_project_fields(row, remote, synced_at=None)
             continue
         _apply_project_fields(row, remote, synced_at=now)
-
-    for remote in issues:
-        project = remote.get("project") or {}
-        linear_id = project.get("id")
-        if not linear_id or linear_id in seen_ids or _is_archived(project):
-            continue
-        seen_ids.add(linear_id)
-        row = _ensure_project(db, team, existing, linear_id)
-        row.name = project.get("name") or row.name or "Untitled project"
-        row.last_synced_at = now
 
     db.flush()
 
